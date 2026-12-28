@@ -1,0 +1,141 @@
+'use strict';
+const $=id=>document.getElementById(id);
+const db=window.supabase?.createClient('https://tnhyjwwxtqbjiihvdmze.supabase.co','sb_publishable_t2HTMwQcEGnMgzuzrV8scw_PuptBQ_t');
+const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const kinds={milk:'🍼 喝奶',sleep:'🌙 睡眠',food:'🥣 辅食',diaper:'🧷 尿布',growth:'📏 成长',todo:'待办事项',shopping:'购物清单'};
+const tabs=[['home','⌂','宝宝'],['history','▤','历史'],['stats','▥','统计'],['todo','☑','待办'],['shopping','🛒','购物'],['settings','⚙','设置']];
+let session=null,member=null,family=null,rows=[],pending=[],tab='home',milk=180,channel=null,busy=false,loading=false,generation=0,editRow=null,editKind='',historyDate=dayKey(new Date()),lastError='',syncConflict=false;
+const uuid=()=>crypto.randomUUID();
+function dayKey(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
+function localInput(d){return dayKey(d)+'T'+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')}
+const when=x=>x?new Date(x).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'';
+const dur=ms=>{const n=Math.max(0,Math.floor(ms/60000));return Math.floor(n/60)+'小时 '+n%60+'分'};
+function notice(t,error=false){$('notice').textContent=t;$('notice').className=error?'error':''}
+function status(){if(!member)return;notice((navigator.onLine?'':'离线 · ')+(pending.length?'待同步 '+pending.length+' 条':lastError?'同步异常 · '+lastError:'☁ '+family.name+' · '+member.display_name+' · 已同步'),!!lastError)}
+function key(){return 'baby-v1:'+session.user.id+':'+member.family_id}
+function cache(){if(!member)return;try{localStorage.setItem(key(),JSON.stringify({rows,pending,milk,family,member}))}catch(e){notice('手机存储失败，离线记录可能丢失。',true)}}
+function cachedIdentity(){try{return JSON.parse(localStorage.getItem('baby-id:'+session.user.id)||'null')}catch{return null}}
+function restore(){try{const c=JSON.parse(localStorage.getItem(key())||'{}');rows=c.rows||[];pending=c.pending||[];milk=Number(c.milk)||180}catch{rows=[];pending=[];milk=180}}
+function merged(){let map=new Map(rows.map(r=>[r.id,{...r}]));for(const p of pending){if(p.type==='insert')map.set(p.id,{...p.data,author_name:member.display_name,version:1});else if(map.has(p.id))map.set(p.id,{...map.get(p.id),...p.data})}return [...map.values()].filter(r=>!r.deleted)}
+const active=()=>merged().find(r=>r.kind==='sleep'&&!r.ended_at);
+function screen(id){for(const x of ['auth','onboard','app'])$(x).hidden=x!==id;$('nav').hidden=id!=='app'}
+async function call(p){const r=await p;if(r.error)throw r.error;return r.data}
+function error(e){return e?.message||String(e)}
+async function setup(s){
+ const token=++generation; if(channel){db.removeChannel(channel);channel=null}session=s;member=null;family=null;rows=[];pending=[];lastError='';syncConflict=false;tab='home';
+ if(!s){screen('auth');notice('请登录');return}
+ try{
+ const m=await call(db.from('family_members').select('user_id,family_id,display_name').eq('user_id',s.user.id).maybeSingle());
+ if(token!==generation)return;if(!m){screen('onboard');notice('请创建或加入家庭');return}
+ const f=await call(db.from('families').select('id,name,owner_id').eq('id',m.family_id).single());
+ if(token!==generation)return;member=m;family=f;localStorage.setItem('baby-id:'+s.user.id,JSON.stringify({member,family}));restore();
+ }catch(e){if(token!==generation)return;const c=cachedIdentity();if(!c||navigator.onLine){screen('onboard');notice('连接失败：'+error(e)+'；请检查网络后刷新。',true);return}member=c.member;family=c.family;restore()}
+ screen('app');render();await sync();if(token!==generation||!member)return;
+ channel=db.channel('family-'+member.family_id).on('postgres_changes',{event:'*',schema:'public',table:'entries',filter:'family_id=eq.'+member.family_id},()=>{void sync()}).subscribe();
+}
+async function refresh(){
+ const all=[];let offset=0;
+ while(true){const batch=await call(db.from('entries').select('*').eq('family_id',member.family_id).order('id').range(offset,offset+499));all.push(...batch);if(batch.length<500)break;offset+=500}
+ rows=all;cache()
+}
+async function sync(){
+ if(!member||loading)return;loading=true;const g=generation;
+ try{
+ if(!navigator.onLine)return;
+ if(!syncConflict)while(pending.length&&g===generation){
+ const p=pending[0];
+ if(p.type==='insert'){
+ const res=await db.from('entries').insert(p.data).select('*').single();
+ if(res.error){if(res.error.code!=='23505')throw res.error;
+ const existing=await call(db.from('entries').select('*').eq('id',p.id).maybeSingle());
+ if(!existing){syncConflict=true;throw Error('睡眠已由其他成员开始，或记录冲突；请在设置中处理待同步记录。')}
+ }
+ }else{
+ const result=await call(db.from('entries').update(p.data).eq('id',p.id).eq('version',p.version).select('id'));
+ if(!result.length){syncConflict=true;throw Error('另一位成员已修改该记录，请在设置中处理冲突。')}
+ }
+ if(g!==generation)return;pending.shift();cache()
+ }
+ if(g!==generation)return;await refresh();if(!syncConflict)lastError='';
+ }catch(e){if(g===generation){lastError=error(e);if(navigator.onLine)try{await refresh()}catch{}}}
+ finally{loading=false;if(g===generation){status();render()}}
+}
+function enqueue(p){pending.push(p);cache();render();status();void sync()}
+function add(kind,data){const id=uuid();enqueue({id,type:'insert',data:{id,family_id:member.family_id,kind,started_at:null,ended_at:null,amount:null,details:'',done:false,...data}})}
+function patch(r,data){
+ const insert=pending.find(p=>p.id===r.id&&p.type==='insert');const prev=pending.filter(p=>p.id===r.id&&p.type==='update').length;
+ enqueue({id:r.id,type:'update',version:(insert?1:r.version)+prev,data})
+}
+function updateMilk(n){milk=Math.max(0,Math.min(500,Math.round(Number(n)||0)));cache();render()}
+function recordMilk(){if(milk<=0){notice('请输入有效奶量',true);return}add('milk',{amount:milk,started_at:new Date().toISOString()})}
+function sleepAction(){const r=active();if(r){if(Date.now()<new Date(r.started_at).getTime()){notice('开始时间在未来，请先修改',true);return}patch(r,{ended_at:new Date().toISOString()})}else add('sleep',{started_at:new Date().toISOString()})}
+function bounds(d){const a=new Date(d+'T00:00:00');const b=new Date(a);b.setDate(b.getDate()+1);return [+a,+b]}
+function total(d){const [a,b]=bounds(d);let m=0,s=0,n=0;for(const r of merged()){const t=+new Date(r.started_at);if(r.kind==='milk'&&t>=a&&t<b){m+=Number(r.amount);n++}if(r.kind==='sleep'){const e=r.ended_at?+new Date(r.ended_at):Date.now();s+=Math.max(0,Math.min(e,b)-Math.max(t,a))}}return {m,s,n}}
+function description(r){if(r.kind==='milk')return r.amount+' ml'+(r.details?' · '+r.details:'');if(r.kind==='sleep')return when(r.started_at)+' → '+(r.ended_at?when(r.ended_at)+' · '+dur(new Date(r.ended_at)-new Date(r.started_at)):'睡觉中');return r.details||''}
+function entry(r){return '<div class="item row"><div class="grow"><strong>'+esc(kinds[r.kind])+'</strong><div>'+esc(description(r))+'</div><small>'+esc(when(r.started_at))+' · '+esc(r.author_name)+'</small></div><button data-edit="'+r.id+'">修改</button><button class="danger" data-delete="'+r.id+'">删除</button></div>'}
+function render(){
+ if(!member)return;
+ $('nav').innerHTML=tabs.map(([id,ico,label])=>'<button data-tab="'+id+'" class="'+(tab===id?'active':'')+'"><span>'+ico+'</span>'+label+'</button>').join('');
+ const v=$('view');const all=merged();const events=all.filter(r=>!['todo','shopping'].includes(r.kind)).sort((a,b)=>new Date(b.started_at)-new Date(a.started_at));
+ if(tab==='home'){
+ const t=total(dayKey(new Date()));const last=events.find(r=>r.kind==='milk'&&new Date(r.started_at)<=Date.now());const sl=active();const wake=events.filter(r=>r.kind==='sleep'&&r.ended_at&&new Date(r.ended_at)<=Date.now()).sort((a,b)=>new Date(b.ended_at)-new Date(a.ended_at))[0];
+ v.innerHTML='<div class="grid"><div class="card"><small>今日奶量</small><div class="metric">'+t.m+' ml</div><small>'+t.n+' 次 · <span id="lastMilk">'+(last?dur(Date.now()-new Date(last.started_at))+'前':'暂无记录')+'</span></small></div><div class="card"><small>今日睡眠</small><div class="metric" id="todaySleep">'+dur(t.s)+'</div><small id="wake">'+(sl?'睡眠中 '+dur(Date.now()-new Date(sl.started_at)):wake?'清醒 '+dur(Date.now()-new Date(wake.ended_at)):'清醒时间未知')+'</small></div></div><div class="card"><h2>🍼 快速喂奶</h2><div class="presets">'+[120,150,180,200].map(n=>'<button data-amount="'+n+'" class="'+(milk===n?'chosen':'')+'">'+n+'</button>').join('')+'</div><div class="row" style="margin-top:12px"><button data-amount="'+(milk-10)+'">−10</button><input id="milkAmount" class="grow" type="number" min="1" max="500" inputmode="numeric" value="'+milk+'" aria-label="奶量 ml"><button data-amount="'+(milk+10)+'">+10</button></div><button id="milkNow" class="primary full">喂奶完成 · 自动记录时间</button><button data-new="milk" class="full">补录喂奶</button></div><div class="card"><h2>🌙 睡眠</h2><button id="sleepNow" class="sleep full">'+(sl?'宝宝醒了 · 结束计时':'宝宝睡着了 · 开始计时')+'</button><button data-new="sleep" class="full">补录睡眠</button></div><div class="grid"><button data-new="food">🥣 记录辅食</button><button data-new="diaper">🧷 更换尿布</button></div><div class="card"><h2>最近记录</h2>'+ (events.slice(0,6).map(entry).join('')||'<p class="muted">还没有记录</p>')+'</div>';
+ }else if(tab==='history'){
+ const list=events.filter(r=>{const [a,b]=bounds(historyDate);const s=+new Date(r.started_at);return r.kind==='sleep'?s<b&&(r.ended_at?+new Date(r.ended_at):Date.now())>=a:s>=a&&s<b});
+ v.innerHTML='<div class="card"><h2>历史记录</h2><input id="historyDate" type="date" value="'+historyDate+'"><div class="row" style="margin-top:10px">'+['milk','sleep','food','diaper','growth'].map(k=>'<button data-new="'+k+'">'+kinds[k]+'</button>').join('')+'</div>'+ (list.map(entry).join('')||'<p class="muted">这一天没有记录</p>')+'</div>';
+ }else if(tab==='stats'){
+ const ds=Array.from({length:30},(_,i)=>{const d=new Date();d.setDate(d.getDate()-i);return {d:dayKey(d),...total(dayKey(d))}});
+ const maxM=Math.max(1,...ds.map(x=>x.m)),maxS=Math.max(1,...ds.map(x=>x.s));const avg=(a,k)=>a.reduce((s,x)=>s+x[k],0)/a.length;
+ v.innerHTML='<div class="card"><h2>最近 7 天 / 30 天</h2><p>日均奶量：'+Math.round(avg(ds.slice(0,7),'m'))+' / '+Math.round(avg(ds,'m'))+' ml</p><p>日均睡眠：'+dur(avg(ds.slice(0,7),'s'))+' / '+dur(avg(ds,'s'))+'</p><small>包含无记录日期及今天未完成的数据。</small></div><div class="card"><h2>30 天趋势</h2>'+ds.map(x=>'<div class="item"><small>'+x.d+'</small><div class="row"><small>🍼</small><div class="track"><div class="bar" style="width:'+100*x.m/maxM+'%"></div></div><small>'+x.m+' ml</small></div><div class="row"><small>🌙</small><div class="track"><div class="bar" style="background:var(--purple);width:'+100*x.s/maxS+'%"></div></div><small>'+dur(x.s)+'</small></div></div>').join('')+'</div><div class="card"><h2>成长记录</h2><button data-new="growth" class="full">添加身高、体重或头围</button>'+events.filter(r=>r.kind==='growth').map(entry).join('')+'</div>';
+ }else if(tab==='todo'||tab==='shopping'){
+ const list=all.filter(r=>r.kind===tab).sort((a,b)=>(a.created_at||'').localeCompare(b.created_at||''));
+ const line=r=>'<div class="item row"><input type="checkbox" data-check="'+r.id+'" '+(r.done?'checked':'')+' aria-label="完成"><div class="grow '+(r.done?'done':'')+'">'+esc(r.details)+'</div><button data-edit="'+r.id+'">改</button><button class="danger" data-delete="'+r.id+'">删</button></div>';
+ v.innerHTML='<div class="card"><h2>'+kinds[tab]+'</h2><form id="listForm" class="row"><input class="grow" id="listText" required maxlength="1000" placeholder="'+(tab==='todo'?'添加待办事项':'添加商品和数量')+'"><button class="primary">添加</button></form><p class="muted">未完成 · '+list.filter(r=>!r.done).length+'</p>'+list.filter(r=>!r.done).map(line).join('')+'<div class="row space"><p class="muted">已完成 · '+list.filter(r=>r.done).length+'</p><button id="clearDone">清除已完成</button></div>'+list.filter(r=>r.done).map(line).join('')+'</div>';
+ }else{
+ v.innerHTML='<div class="card"><h2>'+esc(family.name)+'</h2><p>'+esc(member.display_name)+' · '+esc(session.user.email)+'</p><button id="members" class="full">查看家庭成员</button><div id="memberList"></div>'+(family.owner_id===session.user.id?'<button id="invite" class="full">获取家庭邀请码</button><button id="rotate" class="full">更换邀请码</button><div id="inviteResult"></div>':'')+'</div><div class="card"><h2>数据与同步</h2><p>待同步 '+pending.length+' 条</p><button id="retry" class="full">立即同步 / 重试</button><button id="discard" class="full danger">放弃第一条未同步记录</button><button id="export" class="full">导出 JSON</button><button id="csv" class="full">导出 CSV</button><p class="muted">主题跟随 iPhone 系统深色模式。数据会在当前设备缓存；不要在公共设备使用。</p><button data-logout class="full">退出登录</button></div>';
+ }
+}
+function tick(){if(!member||tab!=='home')return;const t=total(dayKey(new Date()));if($('todaySleep'))$('todaySleep').textContent=dur(t.s);const all=merged();const last=all.filter(r=>r.kind==='milk'&&new Date(r.started_at)<=Date.now()).sort((a,b)=>new Date(b.started_at)-new Date(a.started_at))[0];if($('lastMilk'))$('lastMilk').textContent=last?dur(Date.now()-new Date(last.started_at))+'前':'暂无记录';const sl=active();const w=all.filter(r=>r.kind==='sleep'&&r.ended_at&&new Date(r.ended_at)<=Date.now()).sort((a,b)=>new Date(b.ended_at)-new Date(a.ended_at))[0];if($('wake'))$('wake').textContent=sl?'睡眠中 '+dur(Date.now()-new Date(sl.started_at)):w?'清醒 '+dur(Date.now()-new Date(w.ended_at)):'清醒时间未知'}
+function openEdit(kind,r=null){
+ editKind=kind;editRow=r;$('editTitle').textContent=(r?'修改':'补录')+' '+kinds[kind];
+ const isList=['todo','shopping'].includes(kind);const defaultTime=tab==='history'?historyDate+'T'+localInput(new Date()).slice(11):localInput(new Date());let f='';
+ if(!isList)f+='<label>'+ (kind==='sleep'?'开始时间':'时间')+'<input id="editStart" type="datetime-local" required value="'+(r?localInput(new Date(r.started_at)):defaultTime)+'"></label>';
+ if(kind==='sleep')f+='<label>结束时间（留空表示仍在睡觉）<input id="editEnd" type="datetime-local" value="'+(r?.ended_at?localInput(new Date(r.ended_at)):r?'':defaultTime)+'"></label>';
+ if(kind==='milk')f+='<label>奶量 ml<input id="editAmount" type="number" required min="1" max="500" value="'+(r?.amount??milk)+'"></label>';
+ f+='<label>'+(isList?'内容':kind==='growth'?'成长信息（例如：体重 6.5 kg、身高 65 cm）':kind==='diaper'?'类型（尿尿 / 便便 / 混合）':kind==='food'?'食物及数量':'备注（可选）')+'<input id="editDetails" maxlength="1000" '+(isList||['growth','diaper','food'].includes(kind)?'required':'')+' value="'+esc(r?.details||'')+'"></label>';
+ $('fields').innerHTML=f;$('edit').showModal()
+}
+$('cancel').onclick=()=>$('edit').close();
+$('editform').onsubmit=e=>{e.preventDefault();const k=editKind;const isList=['todo','shopping'].includes(k);const data={details:$('editDetails').value.trim()};if(isList&&!data.details)return;if(!isList){const d=new Date($('editStart').value);if(!Number.isFinite(+d)||+d>Date.now()+60000){alert('时间无效或在未来');return}data.started_at=d.toISOString()}if(k==='sleep'){const end=$('editEnd').value?new Date($('editEnd').value):null;if(end&&(+end<+new Date(data.started_at)||+end>Date.now()+60000)){alert('结束时间不正确');return}data.ended_at=end?end.toISOString():null;if(!end&&active()&&active().id!==editRow?.id){alert('已有一个睡眠计时');return}}if(k==='milk')data.amount=Number($('editAmount').value);if(editRow)patch(editRow,data);else add(k,data);$('edit').close()};
+async function auth(signup){if(busy)return;busy=true;try{const email=$('email').value.trim(),password=$('password').value;if(!$('authform').reportValidity())return;if(signup){const d=await call(db.auth.signUp({email,password,options:{emailRedirectTo:location.origin+location.pathname}}));if(!d.session)notice('请打开验证邮件，完成后回来登录。')}else await call(db.auth.signInWithPassword({email,password}));$('password').value=''}catch(e){notice(error(e),true)}finally{busy=false}}
+$('authform').onsubmit=e=>{e.preventDefault();void auth(false)};$('signup').onclick=()=>void auth(true);
+async function familyAction(join){if(busy)return;const display=$('display').value.trim();const name=$('familyname').value.trim();const code=$('joincode').value.trim();if(!display||(!join&&!name)||(join&&!code)){notice('请填写称呼及必要信息',true);return}busy=true;try{await call(db.rpc(join?'join_family':'create_family',join?{p_code:code,p_display:display}:{p_name:name,p_display:display}));await setup(session)}catch(e){notice(error(e),true)}finally{busy=false}}
+$('createFamily').onclick=()=>void familyAction(false);$('joinFamily').onclick=()=>void familyAction(true);
+async function logout(){if(pending.length&&!confirm('还有未同步记录。退出将删除本机缓存，确定？'))return;if(member)localStorage.removeItem(key());if(session)localStorage.removeItem('baby-id:'+session.user.id);try{await call(db.auth.signOut({scope:'local'}))}catch(e){notice(error(e),true)}}
+function download(csv){const data=merged();let body=JSON.stringify(data,null,2);if(csv){const cols=['kind','started_at','ended_at','amount','details','done','author_name'];const cell=x=>'"'+String(x??'').replace(/^[=+\-@\t\r]/,"'$&").replace(/"/g,'""')+'"';body='\ufeff'+cols.join(',')+'\n'+data.map(r=>cols.map(c=>cell(r[c])).join(',')).join('\n')}const blob=new Blob([body],{type:csv?'text/csv;charset=utf-8':'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='family-'+dayKey(new Date())+(csv?'.csv':'.json');a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)}
+document.addEventListener('click',async e=>{
+ const b=e.target.closest('button');if(!b)return;
+ if(b.hasAttribute('data-logout')){void logout();return}if(!member)return;
+ const d=b.dataset;
+ if(d.tab){tab=d.tab;render();return}
+ if(d.amount!==undefined){updateMilk(d.amount);return}
+ if(d.new){openEdit(d.new);return}
+ if(d.edit){const r=merged().find(x=>x.id===d.edit);if(r)openEdit(r.kind,r);return}
+ if(d.delete){const r=merged().find(x=>x.id===d.delete);if(r&&confirm('确定删除这条记录？'))patch(r,{deleted:true});return}
+ if(b.id==='milkNow'){const n=Number($('milkAmount').value);if(!Number.isFinite(n)||n<1||n>500){notice('请输入 1–500 ml',true);return}milk=n;recordMilk()}
+ if(b.id==='sleepNow')sleepAction();
+ if(b.id==='clearDone'&&confirm('清除所有已完成项目？')){for(const r of merged().filter(r=>r.kind===tab&&r.done))patch(r,{deleted:true})}
+ if(b.id==='retry'){syncConflict=false;void sync()}
+ if(b.id==='discard'&&pending.length&&confirm('确定放弃第一条待同步记录？其后依赖该记录的修改也可能被放弃。')){const id=pending[0].id;pending=pending.filter(p=>p.id!==id);syncConflict=false;cache();void sync()}
+ if(b.id==='export'||b.id==='csv')download(b.id==='csv');
+ if(b.id==='invite'||b.id==='rotate'){
+ if(b.id==='rotate'&&!confirm('旧邀请码将失效，确定？'))return;
+ try{const code=await call(db.rpc('family_invite',{p_rotate:b.id==='rotate'}));if($('inviteResult')){$('inviteResult').innerHTML='<p style="overflow-wrap:anywhere">'+esc(code)+'</p><button id="copyInvite">复制邀请码</button>';$('copyInvite').onclick=()=>navigator.clipboard.writeText(code).then(()=>notice('邀请码已复制')).catch(()=>notice('请手动复制邀请码'))}}catch(e){notice(error(e),true)}
+ }
+ if(b.id==='members'){try{const members=await call(db.rpc('list_family_members'));if($('memberList'))$('memberList').innerHTML=members.map(m=>'<div class="item row"><div class="grow">'+esc(m.display_name)+(m.is_owner?'（管理员）':'')+'</div>'+(family.owner_id===session.user.id&&!m.is_owner?'<button data-remove="'+m.user_id+'">移除</button>':'')+'</div>').join('')}catch(e){notice(error(e),true)}}
+ if(d.remove&&confirm('移除后该成员将不能继续访问云端家庭数据，确定？'))try{await call(db.rpc('remove_family_member',{p_user:d.remove}));$('members')?.click()}catch(e){notice(error(e),true)}
+});
+document.addEventListener('change',e=>{if(e.target.id==='historyDate'){historyDate=e.target.value;render()}const id=e.target.dataset.check;if(id){const r=merged().find(x=>x.id===id);if(r)patch(r,{done:e.target.checked})}});
+document.addEventListener('submit',e=>{if(e.target.id==='listForm'){e.preventDefault();const text=$('listText').value.trim();if(text)add(tab,{details:text})}});
+if(db){db.auth.onAuthStateChange((event,s)=>{if(event==='INITIAL_SESSION'||event==='SIGNED_OUT'||(event==='SIGNED_IN'&&s?.user.id!==session?.user.id))setTimeout(()=>void setup(s),0);else if(s)session=s});setInterval(()=>void sync(),25000);setInterval(tick,1000);window.addEventListener('online',()=>void sync());window.addEventListener('offline',status);document.addEventListener('visibilitychange',()=>{if(!document.hidden){tick();void sync()}})}else{screen('auth');notice('无法加载连接组件，请联网刷新。',true)}
+if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(e=>console.warn(e));
