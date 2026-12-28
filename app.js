@@ -2,9 +2,9 @@
 const $=id=>document.getElementById(id);
 const db=window.supabase?.createClient('https://tnhyjwwxtqbjiihvdmze.supabase.co','sb_publishable_t2HTMwQcEGnMgzuzrV8scw_PuptBQ_t');
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const kinds={milk:'🍼 喝奶',sleep:'🌙 睡眠',food:'🥣 辅食',diaper:'🧷 尿布',growth:'📏 成长',todo:'待办事项',shopping:'购物清单'};
-const tabs=[['home','⌂','宝宝'],['history','▤','历史'],['stats','▥','统计'],['todo','☑','待办'],['shopping','🛒','购物'],['settings','⚙','设置']];
-let session=null,member=null,family=null,rows=[],pending=[],tab='home',milk=180,channel=null,busy=false,loading=false,generation=0,editRow=null,editKind='',historyDate=dayKey(new Date()),lastError='',syncConflict=false;
+const kinds={milk:'🍼 喝奶',sleep:'🌙 睡眠',food:'🥣 辅食',diaper:'🧷 尿布',growth:'📏 成长',todo:'待办事项',shopping:'购物清单',calendar:'📅 日历',repeat:'🔁 重复待办',vitamin:'💧 维生素D'};
+const tabs=[['home','⌂','宝宝'],['history','▤','历史'],['stats','▥','统计'],['todo','☑','待办'],['shopping','🛒','购物'],['calendar','▦','日历'],['settings','⚙','设置']];
+let session=null,member=null,family=null,rows=[],pending=[],tab='home',milk=180,channel=null,busy=false,loading=false,generation=0,editRow=null,editKind='',historyDate=dayKey(new Date()),lastError='',syncConflict=false,undoAction=null,refreshAgain=false,lastSync=0;
 const uuid=()=>crypto.randomUUID();
 function dayKey(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
 function localInput(d){return dayKey(d)+'T'+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')}
@@ -22,11 +22,11 @@ function screen(id){for(const x of ['auth','onboard','app'])$(x).hidden=x!==id;$
 async function call(p){const r=await p;if(r.error)throw r.error;return r.data}
 function error(e){return e?.message||String(e)}
 async function setup(s){
- const token=++generation; if(channel){db.removeChannel(channel);channel=null}session=s;member=null;family=null;rows=[];pending=[];lastError='';syncConflict=false;tab='home';
+ const token=++generation; if(channel){db.removeChannel(channel);channel=null}session=s;undoAction=null;member=null;family=null;rows=[];pending=[];lastError='';syncConflict=false;tab='home';
  if(!s){screen('auth');notice('请登录');return}
  try{
  const m=await call(db.from('family_members').select('user_id,family_id,display_name').eq('user_id',s.user.id).maybeSingle());
- if(token!==generation)return;if(!m){screen('onboard');notice('请创建或加入家庭');return}
+ if(token!==generation)return;if(!m){localStorage.removeItem('baby-id:'+s.user.id);screen('onboard');notice('请创建或加入家庭');return}
  const f=await call(db.from('families').select('id,name,owner_id').eq('id',m.family_id).single());
  if(token!==generation)return;member=m;family=f;localStorage.setItem('baby-id:'+s.user.id,JSON.stringify({member,family}));restore();
  }catch(e){if(token!==generation)return;const c=cachedIdentity();if(!c||navigator.onLine){screen('onboard');notice('连接失败：'+error(e)+'；请检查网络后刷新。',true);return}member=c.member;family=c.family;restore()}
@@ -34,12 +34,12 @@ async function setup(s){
  channel=db.channel('family-'+member.family_id).on('postgres_changes',{event:'*',schema:'public',table:'entries',filter:'family_id=eq.'+member.family_id},()=>{void sync()}).subscribe();
 }
 async function refresh(){
- const all=[];let offset=0;
- while(true){const batch=await call(db.from('entries').select('*').eq('family_id',member.family_id).order('id').range(offset,offset+499));all.push(...batch);if(batch.length<500)break;offset+=500}
- rows=all;cache()
+ const g=generation,fid=member.family_id;const all=[];let offset=0;
+ while(true){const batch=await call(db.from('entries').select('*').eq('family_id',fid).order('id').range(offset,offset+499));all.push(...batch);if(batch.length<500)break;offset+=500}
+ if(g===generation){rows=all;cache()}
 }
 async function sync(){
- if(!member||loading)return;loading=true;const g=generation;
+ if(!member)return;if(loading){refreshAgain=true;return}loading=true;const g=generation;
  try{
  if(!navigator.onLine)return;
  if(!syncConflict)while(pending.length&&g===generation){
@@ -52,61 +52,63 @@ async function sync(){
  }
  }else{
  const result=await call(db.from('entries').update(p.data).eq('id',p.id).eq('version',p.version).select('id'));
- if(!result.length){syncConflict=true;throw Error('另一位成员已修改该记录，请在设置中处理冲突。')}
+ if(!result.length){const current=await call(db.from('entries').select('*').eq('id',p.id).maybeSingle());if(!current||!Object.entries(p.data).every(([k,v])=>current[k]===v)){syncConflict=true;throw Error('另一位成员已修改该记录，请在设置中处理冲突。')}}
  }
- if(g!==generation)return;pending.shift();cache()
+ if(g!==generation)return;const saved=await call(db.from('entries').select('*').eq('id',p.id).maybeSingle());if(g!==generation)return;if(saved){rows=rows.filter(r=>r.id!==saved.id);rows.push(saved)}pending.shift();cache()
  }
- if(g!==generation)return;await refresh();if(!syncConflict)lastError='';
+ if(g!==generation)return;await refresh();lastSync=Date.now();if(!syncConflict)lastError='';
  }catch(e){if(g===generation){lastError=error(e);if(navigator.onLine)try{await refresh()}catch{}}}
- finally{loading=false;if(g===generation){status();render()}}
+ finally{loading=false;if(g===generation){status();if(!document.activeElement?.matches('input,textarea,select')&&!$('edit').open)render()}if(refreshAgain){refreshAgain=false;setTimeout(()=>void sync(),250)}}
 }
 function enqueue(p){pending.push(p);cache();render();status();void sync()}
-function add(kind,data){const id=uuid();enqueue({id,type:'insert',data:{id,family_id:member.family_id,kind,started_at:null,ended_at:null,amount:null,details:'',done:false,...data}})}
+function add(kind,data){const id=uuid();undoAction={id,data:{deleted:true},until:Date.now()+15000};enqueue({id,type:'insert',data:{id,family_id:member.family_id,kind,started_at:null,ended_at:null,amount:null,details:'',done:false,...data}});return id}
 function patch(r,data){
  const insert=pending.find(p=>p.id===r.id&&p.type==='insert');const prev=pending.filter(p=>p.id===r.id&&p.type==='update').length;
  enqueue({id:r.id,type:'update',version:(insert?1:r.version)+prev,data})
 }
 function updateMilk(n){milk=Math.max(0,Math.min(500,Math.round(Number(n)||0)));cache();render()}
 function recordMilk(){if(milk<=0){notice('请输入有效奶量',true);return}add('milk',{amount:milk,started_at:new Date().toISOString()})}
-function sleepAction(){const r=active();if(r){if(Date.now()<new Date(r.started_at).getTime()){notice('开始时间在未来，请先修改',true);return}patch(r,{ended_at:new Date().toISOString()})}else add('sleep',{started_at:new Date().toISOString()})}
+function sleepAction(){const r=active();if(r){if(Date.now()<new Date(r.started_at).getTime()){notice('开始时间在未来，请先修改',true);return}undoAction={id:r.id,data:{ended_at:null},until:Date.now()+15000};patch(r,{ended_at:new Date().toISOString()})}else add('sleep',{started_at:new Date().toISOString()})}
 function bounds(d){const a=new Date(d+'T00:00:00');const b=new Date(a);b.setDate(b.getDate()+1);return [+a,+b]}
 function total(d){const [a,b]=bounds(d);let m=0,s=0,n=0;for(const r of merged()){const t=+new Date(r.started_at);if(r.kind==='milk'&&t>=a&&t<b){m+=Number(r.amount);n++}if(r.kind==='sleep'){const e=r.ended_at?+new Date(r.ended_at):Date.now();s+=Math.max(0,Math.min(e,b)-Math.max(t,a))}}return {m,s,n}}
 function description(r){if(r.kind==='milk')return r.amount+' ml'+(r.details?' · '+r.details:'');if(r.kind==='sleep')return when(r.started_at)+' → '+(r.ended_at?when(r.ended_at)+' · '+dur(new Date(r.ended_at)-new Date(r.started_at)):'睡觉中');return r.details||''}
 function entry(r){return '<div class="item row"><div class="grow"><strong>'+esc(kinds[r.kind])+'</strong><div>'+esc(description(r))+'</div><small>'+esc(when(r.started_at))+' · '+esc(r.author_name)+'</small></div><button data-edit="'+r.id+'">修改</button><button class="danger" data-delete="'+r.id+'">删除</button></div>'}
 function render(){
  if(!member)return;
+ const undo=$('undoBar');if(undo){undo.hidden=!undoAction||undoAction.until<Date.now();}
  $('nav').innerHTML=tabs.map(([id,ico,label])=>'<button data-tab="'+id+'" class="'+(tab===id?'active':'')+'"><span>'+ico+'</span>'+label+'</button>').join('');
- const v=$('view');const all=merged();const events=all.filter(r=>!['todo','shopping'].includes(r.kind)).sort((a,b)=>new Date(b.started_at)-new Date(a.started_at));
+ const v=$('view');const all=merged();const events=all.filter(r=>!['todo','shopping','repeat','calendar'].includes(r.kind)).sort((a,b)=>new Date(b.started_at)-new Date(a.started_at));
  if(tab==='home'){
  const t=total(dayKey(new Date()));const last=events.find(r=>r.kind==='milk'&&new Date(r.started_at)<=Date.now());const sl=active();const wake=events.filter(r=>r.kind==='sleep'&&r.ended_at&&new Date(r.ended_at)<=Date.now()).sort((a,b)=>new Date(b.ended_at)-new Date(a.ended_at))[0];
- v.innerHTML='<div class="grid"><div class="card"><small>今日奶量</small><div class="metric">'+t.m+' ml</div><small>'+t.n+' 次 · <span id="lastMilk">'+(last?dur(Date.now()-new Date(last.started_at))+'前':'暂无记录')+'</span></small></div><div class="card"><small>今日睡眠</small><div class="metric" id="todaySleep">'+dur(t.s)+'</div><small id="wake">'+(sl?'睡眠中 '+dur(Date.now()-new Date(sl.started_at)):wake?'清醒 '+dur(Date.now()-new Date(wake.ended_at)):'清醒时间未知')+'</small></div></div><div class="card"><h2>🍼 快速喂奶</h2><div class="presets">'+[120,150,180,200].map(n=>'<button data-amount="'+n+'" class="'+(milk===n?'chosen':'')+'">'+n+'</button>').join('')+'</div><div class="row" style="margin-top:12px"><button data-amount="'+(milk-10)+'">−10</button><input id="milkAmount" class="grow" type="number" min="1" max="500" inputmode="numeric" value="'+milk+'" aria-label="奶量 ml"><button data-amount="'+(milk+10)+'">+10</button></div><button id="milkNow" class="primary full">喂奶完成 · 自动记录时间</button><button data-new="milk" class="full">补录喂奶</button></div><div class="card"><h2>🌙 睡眠</h2><button id="sleepNow" class="sleep full">'+(sl?'宝宝醒了 · 结束计时':'宝宝睡着了 · 开始计时')+'</button><button data-new="sleep" class="full">补录睡眠</button></div><div class="grid"><button data-new="food">🥣 记录辅食</button><button data-new="diaper">🧷 更换尿布</button></div><div class="card"><h2>最近记录</h2>'+ (events.slice(0,6).map(entry).join('')||'<p class="muted">还没有记录</p>')+'</div>';
+ v.innerHTML='<div class="grid"><div class="card"><small>今日奶量</small><div class="metric">'+t.m+' ml</div><small>'+t.n+' 次 · <span id="lastMilk">'+(last?dur(Date.now()-new Date(last.started_at))+'前':'暂无记录')+'</span></small></div><div class="card"><small>今日睡眠</small><div class="metric" id="todaySleep">'+dur(t.s)+'</div><small id="wake">'+(sl?'睡眠中 '+dur(Date.now()-new Date(sl.started_at)):wake?'清醒 '+dur(Date.now()-new Date(wake.ended_at)):'清醒时间未知')+'</small></div></div><div class="card"><h2>🍼 快速喂奶</h2><div class="presets">'+[120,150,180,200].map(n=>'<button data-amount="'+n+'" class="'+(milk===n?'chosen':'')+'">'+n+'</button>').join('')+'</div><div class="row" style="margin-top:12px"><button data-amount="'+(milk-10)+'">−10</button><input id="milkAmount" class="grow" type="number" min="1" max="500" inputmode="numeric" value="'+milk+'" aria-label="奶量 ml"><button data-amount="'+(milk+10)+'">+10</button></div><button id="milkNow" class="primary full">喂奶完成 · 自动记录时间</button><button data-new="milk" class="full">补录喂奶</button></div><div class="card"><h2>🌙 睡眠</h2><button id="sleepNow" class="sleep full">'+(sl?'宝宝醒了 · 结束计时':'宝宝睡着了 · 开始计时')+'</button><button data-new="sleep" class="full">补录睡眠</button></div><div class="grid"><button data-new="food">🥣 记录辅食</button><button data-new="diaper">🧷 更换尿布</button></div><div class="card"><h2>最近记录</h2>'+ (events.slice(0,6).map(entry).join('')||'<p class="muted">还没有记录</p>')+'</div>';v.innerHTML+=vitaminPanel(all);
  }else if(tab==='history'){
  const list=events.filter(r=>{const [a,b]=bounds(historyDate);const s=+new Date(r.started_at);return r.kind==='sleep'?s<b&&(r.ended_at?+new Date(r.ended_at):Date.now())>=a:s>=a&&s<b});
  v.innerHTML='<div class="card"><h2>历史记录</h2><input id="historyDate" type="date" value="'+historyDate+'"><div class="row" style="margin-top:10px">'+['milk','sleep','food','diaper','growth'].map(k=>'<button data-new="'+k+'">'+kinds[k]+'</button>').join('')+'</div>'+ (list.map(entry).join('')||'<p class="muted">这一天没有记录</p>')+'</div>';
  }else if(tab==='stats'){
  const ds=Array.from({length:30},(_,i)=>{const d=new Date();d.setDate(d.getDate()-i);return {d:dayKey(d),...total(dayKey(d))}});
  const maxM=Math.max(1,...ds.map(x=>x.m)),maxS=Math.max(1,...ds.map(x=>x.s));const avg=(a,k)=>a.reduce((s,x)=>s+x[k],0)/a.length;
- v.innerHTML='<div class="card"><h2>最近 7 天 / 30 天</h2><p>日均奶量：'+Math.round(avg(ds.slice(0,7),'m'))+' / '+Math.round(avg(ds,'m'))+' ml</p><p>日均睡眠：'+dur(avg(ds.slice(0,7),'s'))+' / '+dur(avg(ds,'s'))+'</p><small>包含无记录日期及今天未完成的数据。</small></div><div class="card"><h2>30 天趋势</h2>'+ds.map(x=>'<div class="item"><small>'+x.d+'</small><div class="row"><small>🍼</small><div class="track"><div class="bar" style="width:'+100*x.m/maxM+'%"></div></div><small>'+x.m+' ml</small></div><div class="row"><small>🌙</small><div class="track"><div class="bar" style="background:var(--purple);width:'+100*x.s/maxS+'%"></div></div><small>'+dur(x.s)+'</small></div></div>').join('')+'</div><div class="card"><h2>成长记录</h2><button data-new="growth" class="full">添加身高、体重或头围</button>'+events.filter(r=>r.kind==='growth').map(entry).join('')+'</div>';
+ v.innerHTML=rhythmPanel(all)+'<div class="card"><h2>最近 7 天 / 30 天</h2><p>日均奶量：'+Math.round(avg(ds.slice(0,7),'m'))+' / '+Math.round(avg(ds,'m'))+' ml</p><p>日均睡眠：'+dur(avg(ds.slice(0,7),'s'))+' / '+dur(avg(ds,'s'))+'</p><small>包含无记录日期及今天未完成的数据。</small></div><div class="card"><h2>30 天趋势</h2>'+ds.map(x=>'<div class="item"><small>'+x.d+'</small><div class="row"><small>🍼</small><div class="track"><div class="bar" style="width:'+100*x.m/maxM+'%"></div></div><small>'+x.m+' ml</small></div><div class="row"><small>🌙</small><div class="track"><div class="bar" style="background:var(--purple);width:'+100*x.s/maxS+'%"></div></div><small>'+dur(x.s)+'</small></div></div>').join('')+'</div><div class="card"><h2>成长记录</h2><button data-new="growth" class="full">添加身高、体重或头围</button>'+events.filter(r=>r.kind==='growth').map(entry).join('')+'</div>';
  }else if(tab==='todo'||tab==='shopping'){
  const list=all.filter(r=>r.kind===tab).sort((a,b)=>(a.created_at||'').localeCompare(b.created_at||''));
  const line=r=>'<div class="item row"><input type="checkbox" data-check="'+r.id+'" '+(r.done?'checked':'')+' aria-label="完成"><div class="grow '+(r.done?'done':'')+'">'+esc(r.details)+'</div><button data-edit="'+r.id+'">改</button><button class="danger" data-delete="'+r.id+'">删</button></div>';
- v.innerHTML='<div class="card"><h2>'+kinds[tab]+'</h2><form id="listForm" class="row"><input class="grow" id="listText" required maxlength="1000" placeholder="'+(tab==='todo'?'添加待办事项':'添加商品和数量')+'"><button class="primary">添加</button></form><p class="muted">未完成 · '+list.filter(r=>!r.done).length+'</p>'+list.filter(r=>!r.done).map(line).join('')+'<div class="row space"><p class="muted">已完成 · '+list.filter(r=>r.done).length+'</p><button id="clearDone">清除已完成</button></div>'+list.filter(r=>r.done).map(line).join('')+'</div>';
+ v.innerHTML='<div class="card"><h2>'+kinds[tab]+'</h2><form id="listForm" class="row"><input class="grow" id="listText" required maxlength="1000" placeholder="'+(tab==='todo'?'添加待办事项':'添加商品和数量')+'"><button class="primary">添加</button></form><p class="muted">未完成 · '+list.filter(r=>!r.done).length+'</p>'+list.filter(r=>!r.done).map(line).join('')+'<div class="row space"><p class="muted">已完成 · '+list.filter(r=>r.done).length+'</p><button id="clearDone">清除已完成</button></div>'+list.filter(r=>r.done).map(line).join('')+'</div>';if(tab==='todo')v.innerHTML+=repeatPanel(all);
+ }else if(tab==='calendar'){v.innerHTML=calendarPanel(all);
  }else{
  v.innerHTML='<div class="card"><h2>'+esc(family.name)+'</h2><p>'+esc(member.display_name)+' · '+esc(session.user.email)+'</p><button id="members" class="full">查看家庭成员</button><div id="memberList"></div>'+(family.owner_id===session.user.id?'<button id="invite" class="full">获取家庭邀请码</button><button id="rotate" class="full">更换邀请码</button><div id="inviteResult"></div>':'')+'</div><div class="card"><h2>数据与同步</h2><p>待同步 '+pending.length+' 条</p><button id="retry" class="full">立即同步 / 重试</button><button id="discard" class="full danger">放弃第一条未同步记录</button><button id="export" class="full">导出 JSON</button><button id="csv" class="full">导出 CSV</button><p class="muted">主题跟随 iPhone 系统深色模式。数据会在当前设备缓存；不要在公共设备使用。</p><button data-logout class="full">退出登录</button></div>';
  }
 }
-function tick(){if(!member||tab!=='home')return;const t=total(dayKey(new Date()));if($('todaySleep'))$('todaySleep').textContent=dur(t.s);const all=merged();const last=all.filter(r=>r.kind==='milk'&&new Date(r.started_at)<=Date.now()).sort((a,b)=>new Date(b.started_at)-new Date(a.started_at))[0];if($('lastMilk'))$('lastMilk').textContent=last?dur(Date.now()-new Date(last.started_at))+'前':'暂无记录';const sl=active();const w=all.filter(r=>r.kind==='sleep'&&r.ended_at&&new Date(r.ended_at)<=Date.now()).sort((a,b)=>new Date(b.ended_at)-new Date(a.ended_at))[0];if($('wake'))$('wake').textContent=sl?'睡眠中 '+dur(Date.now()-new Date(sl.started_at)):w?'清醒 '+dur(Date.now()-new Date(w.ended_at)):'清醒时间未知'}
+function tick(){if($('undoBar')&&undoAction&&undoAction.until<Date.now())$('undoBar').hidden=true;if(!member||tab!=='home')return;const t=total(dayKey(new Date()));if($('todaySleep'))$('todaySleep').textContent=dur(t.s);const all=merged();const last=all.filter(r=>r.kind==='milk'&&new Date(r.started_at)<=Date.now()).sort((a,b)=>new Date(b.started_at)-new Date(a.started_at))[0];if($('lastMilk'))$('lastMilk').textContent=last?dur(Date.now()-new Date(last.started_at))+'前':'暂无记录';const sl=active();const w=all.filter(r=>r.kind==='sleep'&&r.ended_at&&new Date(r.ended_at)<=Date.now()).sort((a,b)=>new Date(b.ended_at)-new Date(a.ended_at))[0];if($('wake'))$('wake').textContent=sl?'睡眠中 '+dur(Date.now()-new Date(sl.started_at)):w?'清醒 '+dur(Date.now()-new Date(w.ended_at)):'清醒时间未知'}
 function openEdit(kind,r=null){
  editKind=kind;editRow=r;$('editTitle').textContent=(r?'修改':'补录')+' '+kinds[kind];
- const isList=['todo','shopping'].includes(kind);const defaultTime=tab==='history'?historyDate+'T'+localInput(new Date()).slice(11):localInput(new Date());let f='';
+ const isList=['todo','shopping','repeat'].includes(kind);const defaultTime=tab==='history'?historyDate+'T'+localInput(new Date()).slice(11):localInput(new Date());let f='';
  if(!isList)f+='<label>'+ (kind==='sleep'?'开始时间':'时间')+'<input id="editStart" type="datetime-local" required value="'+(r?localInput(new Date(r.started_at)):defaultTime)+'"></label>';
  if(kind==='sleep')f+='<label>结束时间（留空表示仍在睡觉）<input id="editEnd" type="datetime-local" value="'+(r?.ended_at?localInput(new Date(r.ended_at)):r?'':defaultTime)+'"></label>';
- if(kind==='milk')f+='<label>奶量 ml<input id="editAmount" type="number" required min="1" max="500" value="'+(r?.amount??milk)+'"></label>';
- f+='<label>'+(isList?'内容':kind==='growth'?'成长信息（例如：体重 6.5 kg、身高 65 cm）':kind==='diaper'?'类型（尿尿 / 便便 / 混合）':kind==='food'?'食物及数量':'备注（可选）')+'<input id="editDetails" maxlength="1000" '+(isList||['growth','diaper','food'].includes(kind)?'required':'')+' value="'+esc(r?.details||'')+'"></label>';
- $('fields').innerHTML=f;$('edit').showModal()
+ if(kind==='repeat')f+='<label>重复频率<select id="repeatFreq"><option value="daily">每天</option><option value="weekly">每周</option></select></label>';if(kind==='milk')f+='<label>奶量 ml<input id="editAmount" type="number" required min="1" max="500" value="'+(r?.amount??milk)+'"></label>';
+ f+='<label>'+(isList?'内容':kind==='growth'?'成长信息（例如：体重 6.5 kg、身高 65 cm）':kind==='diaper'?'类型（尿尿 / 便便 / 混合）':kind==='food'?'食物及数量':kind==='calendar'?'事项名称':'备注（可选）')+'<input id="editDetails" maxlength="1000" '+(isList||['growth','diaper','food','calendar'].includes(kind)?'required':'')+' value="'+esc(kind==='repeat'&&r?repeatTitle(r):r?.details||'')+'"></label>';
+ $('fields').innerHTML=f;if(kind==='repeat')$('repeatFreq').value=r?.amount===7?'weekly':'daily';$('edit').showModal()
 }
 $('cancel').onclick=()=>$('edit').close();
-$('editform').onsubmit=e=>{e.preventDefault();const k=editKind;const isList=['todo','shopping'].includes(k);const data={details:$('editDetails').value.trim()};if(isList&&!data.details)return;if(!isList){const d=new Date($('editStart').value);if(!Number.isFinite(+d)||+d>Date.now()+60000){alert('时间无效或在未来');return}data.started_at=d.toISOString()}if(k==='sleep'){const end=$('editEnd').value?new Date($('editEnd').value):null;if(end&&(+end<+new Date(data.started_at)||+end>Date.now()+60000)){alert('结束时间不正确');return}data.ended_at=end?end.toISOString():null;if(!end&&active()&&active().id!==editRow?.id){alert('已有一个睡眠计时');return}}if(k==='milk')data.amount=Number($('editAmount').value);if(editRow)patch(editRow,data);else add(k,data);$('edit').close()};
+$('editform').onsubmit=e=>{e.preventDefault();const k=editKind;const isList=['todo','shopping','repeat'].includes(k);const data={details:$('editDetails').value.trim()};if(isList&&!data.details)return;if(!isList){const d=new Date($('editStart').value);if(!Number.isFinite(+d)||(k!=='calendar'&&+d>Date.now()+60000)){alert('时间无效或在未来');return}data.started_at=d.toISOString()}if(k==='sleep'){const end=$('editEnd').value?new Date($('editEnd').value):null;if(end&&(+end<+new Date(data.started_at)||+end>Date.now()+60000)){alert('结束时间不正确');return}data.ended_at=end?end.toISOString():null;if(!end&&active()&&active().id!==editRow?.id){alert('已有一个睡眠计时');return}}if(k==='milk')data.amount=Number($('editAmount').value);if(k==='repeat'){data.amount=$('repeatFreq').value==='weekly'?7:1;data.details=JSON.stringify({title:data.details,period:editRow&&Number(editRow.amount)===data.amount?repeatMeta(editRow).period:''});}if(editRow)patch(editRow,data);else add(k,data);$('edit').close()};
 async function auth(signup){if(busy)return;busy=true;try{const email=$('email').value.trim(),password=$('password').value;if(!$('authform').reportValidity())return;if(signup){const d=await call(db.auth.signUp({email,password,options:{emailRedirectTo:location.origin+location.pathname}}));if(!d.session)notice('请打开验证邮件，完成后回来登录。')}else await call(db.auth.signInWithPassword({email,password}));$('password').value=''}catch(e){notice(error(e),true)}finally{busy=false}}
 $('authform').onsubmit=e=>{e.preventDefault();void auth(false)};$('signup').onclick=()=>void auth(true);
 async function familyAction(join){if(busy)return;const display=$('display').value.trim();const name=$('familyname').value.trim();const code=$('joincode').value.trim();if(!display||(!join&&!name)||(join&&!code)){notice('请填写称呼及必要信息',true);return}busy=true;try{await call(db.rpc(join?'join_family':'create_family',join?{p_code:code,p_display:display}:{p_name:name,p_display:display}));await setup(session)}catch(e){notice(error(e),true)}finally{busy=false}}
@@ -124,9 +126,12 @@ document.addEventListener('click',async e=>{
  if(d.delete){const r=merged().find(x=>x.id===d.delete);if(r&&confirm('确定删除这条记录？'))patch(r,{deleted:true});return}
  if(b.id==='milkNow'){const n=Number($('milkAmount').value);if(!Number.isFinite(n)||n<1||n>500){notice('请输入 1–500 ml',true);return}milk=n;recordMilk()}
  if(b.id==='sleepNow')sleepAction();
+ if(b.id==='undoLast'&&undoAction&&undoAction.until>=Date.now()){const r=merged().find(x=>x.id===undoAction.id);const data=undoAction.data;undoAction=null;if(r)patch(r,data);render()}
+ if(b.id==='vitaminNow'){if(!merged().some(r=>r.kind==='vitamin'&&dayKey(new Date(r.started_at))===dayKey(new Date())))add('vitamin',{started_at:new Date().toISOString(),details:'维生素D'});}
+ if(d.repeatDone){const r=merged().find(x=>x.id===d.repeatDone);if(r){const stamp=repeatPeriod(r);patch(r,{done:!repeatComplete(r),started_at:null,details:JSON.stringify({title:repeatTitle(r),period:repeatComplete(r)?'':stamp})})}}
  if(b.id==='clearDone'&&confirm('清除所有已完成项目？')){for(const r of merged().filter(r=>r.kind===tab&&r.done))patch(r,{deleted:true})}
  if(b.id==='retry'){syncConflict=false;void sync()}
- if(b.id==='discard'&&pending.length&&confirm('确定放弃第一条待同步记录？其后依赖该记录的修改也可能被放弃。')){const id=pending[0].id;pending=pending.filter(p=>p.id!==id);syncConflict=false;cache();void sync()}
+ if(b.id==='discard'&&pending.length&&confirm('确定放弃第一条待同步记录？其后依赖该记录的修改也可能被放弃。')){if(loading){notice('同步进行中，请稍后重试');return}const id=pending[0].id;pending=pending.filter(p=>p.id!==id);syncConflict=false;cache();void sync()}
  if(b.id==='export'||b.id==='csv')download(b.id==='csv');
  if(b.id==='invite'||b.id==='rotate'){
  if(b.id==='rotate'&&!confirm('旧邀请码将失效，确定？'))return;
@@ -137,5 +142,14 @@ document.addEventListener('click',async e=>{
 });
 document.addEventListener('change',e=>{if(e.target.id==='historyDate'){historyDate=e.target.value;render()}const id=e.target.dataset.check;if(id){const r=merged().find(x=>x.id===id);if(r)patch(r,{done:e.target.checked})}});
 document.addEventListener('submit',e=>{if(e.target.id==='listForm'){e.preventDefault();const text=$('listText').value.trim();if(text)add(tab,{details:text})}});
-if(db){db.auth.onAuthStateChange((event,s)=>{if(event==='INITIAL_SESSION'||event==='SIGNED_OUT'||(event==='SIGNED_IN'&&s?.user.id!==session?.user.id))setTimeout(()=>void setup(s),0);else if(s)session=s});setInterval(()=>void sync(),25000);setInterval(tick,1000);window.addEventListener('online',()=>void sync());window.addEventListener('offline',status);document.addEventListener('visibilitychange',()=>{if(!document.hidden){tick();void sync()}})}else{screen('auth');notice('无法加载连接组件，请联网刷新。',true)}
+if(db){db.auth.onAuthStateChange((event,s)=>{if(event==='INITIAL_SESSION'||event==='SIGNED_OUT'||(event==='SIGNED_IN'&&s?.user.id!==session?.user.id))setTimeout(()=>void setup(s),0);else if(s)session=s});setInterval(()=>{if(!document.hidden)void sync()},15000);setInterval(tick,1000);window.addEventListener('online',()=>void sync());window.addEventListener('offline',status);document.addEventListener('visibilitychange',()=>{if(!document.hidden){tick();void sync()}})}else{screen('auth');notice('无法加载连接组件，请联网刷新。',true)}
 if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(e=>console.warn(e));
+
+function repeatMeta(r){try{const x=JSON.parse(r.details);if(x&&typeof x.title==='string')return x}catch{}return {title:r.details,period:''}}
+function repeatTitle(r){return repeatMeta(r).title}
+function repeatPeriod(r){const d=new Date();if(Number(r.amount)===7)d.setDate(d.getDate()-((d.getDay()+6)%7));return dayKey(d)}
+function repeatComplete(r){return repeatMeta(r).period===repeatPeriod(r)}
+function repeatPanel(all){const list=all.filter(r=>r.kind==='repeat');return '<div class="card"><h2>🔁 重复待办</h2><button data-new="repeat" class="full">添加每日 / 每周事项</button>'+list.map(r=>'<div class="item row"><button data-repeat-done="'+r.id+'" aria-label="切换完成状态">'+(repeatComplete(r)?'☑':'☐')+'</button><div class="grow '+(repeatComplete(r)?'done':'')+'">'+esc(repeatTitle(r))+'<br><small>'+ (Number(r.amount)===7?'每周一重置':'每天重置')+'</small></div><button data-edit="'+r.id+'">改</button><button data-delete="'+r.id+'">删</button></div>').join('')+'</div>'}
+function vitaminPanel(all){const r=all.find(r=>r.kind==='vitamin'&&dayKey(new Date(r.started_at))===dayKey(new Date()));return '<div class="card"><h2>💧 维生素 D</h2>'+(r?'<p>今日已记录 · '+esc(when(r.started_at))+' · '+esc(r.author_name)+'</p><button data-delete="'+r.id+'">撤销今日记录</button>':'<button id="vitaminNow" class="primary full">今日已喂维生素 D</button><p class="muted">仅作记录，不是剂量或用药建议。</p>')+'</div>'}
+function calendarPanel(all){const items=all.filter(r=>r.kind==='calendar').sort((a,b)=>new Date(a.started_at)-new Date(b.started_at));return '<div class="card"><h2>家庭共享日历</h2><button data-new="calendar" class="primary full">添加日程 / 预约</button><h2 style="margin-top:20px">日程列表</h2>'+(items.map(entry).join('')||'<p class="muted">暂无日程</p>')+'</div>'}
+function rhythmPanel(all){const days=Array.from({length:7},(_,i)=>{const d=new Date();d.setDate(d.getDate()-6+i);return dayKey(d)});let h='<div class="card"><h2>7天 · 24小时作息图</h2><small>紫色：已记录睡眠　橙色：喂奶　空白：未知或未记录</small><div class="rhythm-axis"><span></span><div>'+[0,6,12,18,24].map(x=>'<span>'+x+'</span>').join('')+'</div></div>';for(const d of days){const [a,b]=bounds(d);let marks='';for(const r of all){const t=+new Date(r.started_at);if(r.kind==='sleep'){const e=r.ended_at?+new Date(r.ended_at):Date.now();const l=Math.max(a,t),q=Math.min(b,e);if(q>l)marks+='<i class="rhythm-sleep" style="left:'+100*(l-a)/(b-a)+'%;width:'+100*(q-l)/(b-a)+'%"></i>'}else if(r.kind==='milk'&&t>=a&&t<b)marks+='<i class="rhythm-milk" style="left:'+Math.min(99,100*(t-a)/(b-a))+'%"></i>'}h+='<div class="rhythm-axis"><small>'+d.slice(5)+'</small><div class="rhythm-track">'+marks+'</div></div>'}return h+'</div>'}
