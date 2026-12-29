@@ -195,7 +195,7 @@ function babyPhrases(){return ["妈妈，我今天也好爱你呀！💕","妈�
 
 function babyMessageFor(d,now=Date.now()){
  if(d.activeSleep)return {text:'嘘……本宝宝正在做美梦呢！💤',kind:'sleep'};
- const due=(base,arr)=>Boolean(base&&arr.length&&base+d.avg(arr)-now<=15*60000);
+ const due=(base,arr)=>Boolean(base&&arr.length&&base+d.avg(arr)-now<=5*60000);
  const m=due(d.lastMilk,d.gaps),w=due(d.lastWake?.e,d.wakes);
  if(m&&w)return {text:'我要喝奶奶，还要睡睡！！',kind:'both'};
  if(m)return {text:'🍼 我要喝奶！！！',kind:'milk'};
