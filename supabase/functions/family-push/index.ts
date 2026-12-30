@@ -41,7 +41,11 @@ function routineData(all){
  const metric=(label,value,n)=>'<div class="card"><small>'+label+'</small><div class="metric">'+value+'</div><small>'+n+'</small></div>';
  const lastMilk=milk.at(-1),activeSleep=all.find(r=>r.kind==='sleep'&&!r.ended_at),lastWake=sleeps.filter(r=>r.e<=now).sort((a,b)=>b.e-a.e)[0];
  const estimate=(base,arr)=>{if(!base||arr.length<1)return '数据不足';const t=base+avg(arr);return new Date(t).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})+(t<now?'（已超过估计时间）':'')};
- return {gaps,wakes,sleepLengths,bed,nightDur,observed,avg,clock,estimate,lastMilk,activeSleep,lastWake,excluded:excluded.size};
+ const feedForecast=contextualInterval(intervals.filter(g=>!excluded.has(g)&&g.d<=12*3600000),lastMilk,now);
+ const wakeSamples=[];for(let i=1;i<sleeps.length;i++){const d=sleeps[i].s-sleeps[i-1].e;if(sleeps[i].s>=start&&d>0&&d<=12*3600000)wakeSamples.push({s:sleeps[i-1].e,d})}
+ const wakeForecast=contextualInterval(wakeSamples,lastWake?.e,now);
+ const napForecast=contextualInterval(sleeps.filter(r=>r.s>=start&&r.e-r.s<3*3600000).map(r=>({s:r.s,d:r.e-r.s})),activeSleep?+new Date(activeSleep.started_at):0,now);
+ return {gaps,wakes,sleepLengths,bed,nightDur,observed,avg,clock,estimate,lastMilk,activeSleep,lastWake,feedForecast,wakeForecast,napForecast,excluded:excluded.size};
 }
 
 function dayKey(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
@@ -69,8 +73,8 @@ Deno.serve(async(req)=>{
  const add=(key,title,body)=>events.push({key,title,body});
  if(p.message){const m=babyMessageFor(d,now,messageRole(member.display_name));add('msg:'+slot,'☁️ 雲舒☁️ 的悄悄话',m.text)}
  const due=(base,arr)=>base&&arr.length&&now-base-d.avg(arr)>=delay;
- if(p.milk&&due(d.lastMilk,d.gaps))add('milk:'+d.lastMilk,'🍼 我要喝奶！！！','已超过预计吃奶时间，仅供参考。');
- if(p.sleep&&!d.activeSleep&&due(d.lastWake?.e,d.wakes))add('sleep:'+d.lastWake.e,'🌙 我要睡睡！！','已超过预计睡觉时间，仅供参考。');
+ if(p.milk&&due(d.lastMilk,d.feedForecast))add('milk:'+d.lastMilk,'🍼 我要喝奶！！！','已超过预计吃奶时间，仅供参考。');
+ if(p.sleep&&!d.activeSleep&&due(d.lastWake?.e,d.wakeForecast))add('sleep:'+d.lastWake.e,'🌙 我要睡睡！！','已超过预计睡觉时间，仅供参考。');
  if(p.vitamin&&h>=18&&!rows.some(r=>r.kind==='vitamin'&&new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Berlin',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(r.started_at))===day))add('vitamin:'+day,'💧 补充剂提醒','今天尚未记录维生素D，请先确认实际情况。');
  for(const r of rows){if(p.calendar&&r.kind==='calendar'&&+new Date(r.started_at)>now&&+new Date(r.started_at)-now<=30*60000)add('calendar:'+r.id+':'+r.started_at,'📅 家庭日程',r.details);if((r.kind==='todo'&&p.todo||r.kind==='shopping'&&p.shopping)&&r.author_id!==dev.user_id&&!r.done&&+new Date(r.created_at)>=Math.max(+new Date(dev.created_at),now-15*60000))add(r.kind+':'+r.id,r.kind==='todo'?'☑️ 新待办':'🛒 新购物事项',r.details)}
  for(const e of events){const claim=await db.from('push_sent').insert({device_id:dev.id,event_key:e.key});if(claim.error){if(claim.error.code==='23505')continue;throw claim.error}try{const u=new URL(dev.endpoint);if(u.protocol!=='https:'||!(u.hostname==='push.apple.com'||u.hostname.endsWith('.push.apple.com')))throw Error('Unsupported endpoint');await webpush.sendNotification(dev.subscription,JSON.stringify({title:e.title,body:e.body}),{TTL:300,timeout:5000})}catch(err){if(err.statusCode===410||err.statusCode===404)await db.from('push_devices').delete().eq('id',dev.id);else await db.from('push_sent').delete().eq('device_id',dev.id).eq('event_key',e.key)}}
@@ -79,3 +83,13 @@ Deno.serve(async(req)=>{
  return Response.json({ok:true});
  }catch(e){console.error(String(e));return new Response('Push check failed',{status:500})}
 });
+
+function contextualInterval(samples,base,now=Date.now()){
+ if(!base||!samples.length)return [];
+ const hour=t=>{const p=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Berlin',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(t));return Number(p.find(x=>x.type==='hour').value)+Number(p.find(x=>x.type==='minute').value)/60};
+ const sorted=samples.map(x=>x.d).sort((a,b)=>a-b),median=sorted[Math.floor(sorted.length/2)];
+ const valid=samples.length>=5?samples.filter(x=>x.d>=median*.35&&x.d<=median*2.5):samples;
+ const target=hour(base);let sum=0,w=0;
+ for(const x of valid){const diff=Math.abs(hour(x.s)-target),dist=Math.min(diff,24-diff);const weight=Math.exp(-Math.max(0,now-x.s)/(4*86400000))*(valid.length>=4?(.25+.75*Math.exp(-dist*dist/18)):1);sum+=weight*x.d;w+=weight}
+ return w?[sum/w]:[];
+}
