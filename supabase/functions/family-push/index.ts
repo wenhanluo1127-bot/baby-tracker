@@ -1,0 +1,81 @@
+import webpush from "npm:web-push@3.6.7";
+import {createClient} from "npm:@supabase/supabase-js@2.49.4";
+function babyPhrases(){return ["妈妈，我今天也好爱你呀！💕","妈妈今天也好漂亮呀！","想要妈妈一个大大的抱抱！","妈妈辛苦啦，记得好好休息哦！","妈妈笑起来最好看啦！","妈妈，你是我最温暖的小太阳！☀️","妈妈的怀抱有世界上最好闻的味道。","妈妈，送你一个甜甜的笑！","妈妈，今天也要好好吃饭哦！","妈妈，我想牵着你的手！","妈妈，陪我看看小云朵吧！","妈妈，你是我的最爱之一！","爸爸，你是我的超级英雄！","爸爸，快来亲亲我的小脸蛋！","爸爸工作辛苦啦，回来陪我玩呀！","爸爸，你今天有没有想我呀？","爸爸的肩膀是我的专属观景台！","爸爸，今天给我讲个故事吧！","爸爸，我今天也好爱你呀！💕","爸爸，今天带我去散步吧！","爸爸，送你一个甜甜的笑！","爸爸，记得好好吃饭哦！","爸爸，我想牵着你的手！","爸爸，今天也要开心鸭！","外公，我今天也好爱你呀！💕","外公，带我出去看看小云朵吧！","外公的抱抱好温暖呀！","外公，今天也要开开心心鸭！","外公，快来看看我的小脚丫！","外公，给我讲个故事吧！","外公，辛苦啦，记得休息哦！","外公，我想和你一起散步！","外公，送你一个甜甜的笑！","外公，你今天有没有想我呀？","外公，等我长大陪你去旅行！","外公，我的小手想牵你的大手！","爸爸妈妈，今天也要开开心心鸭！","今天带我出去玩好不好呀？","嘿嘿，我是不是世界上最可爱的宝宝？","今天也在努力长大哦！🌱","我最喜欢爸爸妈妈的怀抱啦！","今天想喝奶奶，也想要抱抱！","我的小脚丫是不是很可爱？","我虽然还不会说话，但我超爱你们！","今天也是被爱包围的一天呢！","等我长大了，带爸爸妈妈去旅行！","我负责可爱，你们负责开心！","爸爸妈妈，不要忘记好好吃饭哦！","想和你们一起去看蓝天白云！☁️","今天可以多抱我一会儿吗？","我的小手手想牵着你们的大手手。","我正在偷偷学习怎么叫爸爸妈妈呢！","今天也要收集好多好多快乐！","奶奶喝饱饱，觉觉睡好好！","爸爸妈妈，你们也要照顾好自己呀！","猜猜我今天又学会了什么？","我想看看外面的大世界！🌍","今天我们一起晒晒太阳吧！","我的小肚肚里装满了幸福！","雲舒给你们送来一朵小云彩！☁️","遇到不开心的事情，就来看看我呀！","今天也奖励爸爸妈妈一个甜甜的笑！","我长大一点点，你们就开心一点点！","我们一家人在一起，就是最好的时光。","爸爸妈妈，你们是我的整个世界。","今天有没有给我拍可爱的照片呀？","不许偷偷亲我，要光明正大地亲！","本宝宝宣布，今天是抱抱日！","我是爸爸妈妈的小小幸运星！⭐","我会慢慢长大，你们也要慢慢享受生活哦。","今天的烦恼，就交给小云朵带走吧！","谢谢爸爸妈妈陪我认识这个世界。","能成为你们的宝宝，我好幸福呀！❤️"]}
+function messageRole(name){const n=String(name||'').trim().toLowerCase();if(/外公|姥爷|grandpa|grandfather/.test(n))return '外公';if(/爸爸|爸|父亲|dad|father|papa/.test(n))return '爸爸';if(/妈妈|妈|母亲|mom|mum|mother|mama/.test(n))return '妈妈';return ''}
+function specialGreeting(p){const y=+p.year,m=+p.month,d=+p.day;if(m===7&&d===14&&y>=2027)return '今天我 '+(y-2026)+' 岁啦！谢谢爸爸妈妈和外公！🎂';if(y===2027&&m===1&&d===14)return '今天我半岁啦！🎂';if(m===1&&d===1)return '新年快乐！我们一家人又开启新的一年啦！🎉';if(m===12&&d===25)return '圣诞快乐！想和你们一起看闪闪的灯！🎄';if(m===12&&d===24)return '平安夜快乐，给家人一个大大的抱抱！';try{const lunar=new Intl.DateTimeFormat('en-u-ca-chinese',{timeZone:'Europe/Berlin',month:'numeric',day:'numeric'}).formatToParts(new Date(Date.UTC(y,m-1,d,12)));if(lunar.find(x=>x.type==='month')?.value==='1'&&lunar.find(x=>x.type==='day')?.value==='1')return '新年好呀！祝爸爸妈妈和外公春节快乐！🧧'}catch{}return ''}
+function babyMessageFor(d,now=Date.now(),role=''){
+ const parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Berlin',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now));
+ const p=Object.fromEntries(parts.map(x=>[x.type,x.value]));
+ const slot=Math.floor(Date.UTC(+p.year,+p.month-1,+p.day)/86400000)*6+Math.floor(+p.hour/4);
+ const special=specialGreeting(p);if(special)return {text:special,kind:'normal'};
+ if(d.lastMilk&&now-d.lastMilk>=0&&now-d.lastMilk<20*60000)return {text:'奶奶喝饱啦！好满足呀！💕',kind:'normal'};
+ if(d.lastWake&&now-d.lastWake.e>=0&&now-d.lastWake.e<20*60000)return {text:'本宝宝睡醒啦，快来陪我玩！',kind:'normal'};
+ const weather=weatherGreeting(now);if(weather&&slot%3===0)return {text:weather,kind:'normal'};
+ if(+p.hour>=6&&+p.hour<8&&slot%2===1)return {text:'早安呀，我最爱的家人们！☀️',kind:'normal'};
+ if(+p.hour>=20&&+p.hour<24&&slot%2===1)return {text:'今天也很幸福，晚安啦！',kind:'normal'};
+ // Deterministic shuffled blocks, with no repeat at the boundary.
+ const phrases=babyPhrases().filter(x=>{const roles=['爸爸','妈妈','外公'].filter(r=>x.includes(r));return roles.length!==1||roles[0]===role}),n=phrases.length;
+ function permutation(block){let seed=(block^0x9e3779b9)>>>0;const a=Array.from({length:n},(_,i)=>i);for(let i=n-1;i>0;i--){seed=(Math.imul(seed,1664525)+1013904223)>>>0;const j=seed%(i+1);[a[i],a[j]]=[a[j],a[i]]}return a}
+ const block=Math.floor(slot/n),index=((slot%n)+n)%n,a=permutation(block),prev=permutation(block-1);
+ if(a[0]===prev[n-1])[a[0],a[1]]=[a[1],a[0]];
+ return {text:phrases[a[index]],kind:'normal'};
+}
+
+function routineData(all){
+ const now=Date.now(),days=7,first=new Date();first.setDate(first.getDate()-days);first.setHours(0,0,0,0);
+ const start=+first, today=dayKey(new Date());
+ const milk=all.filter(r=>r.kind==='milk'&&+new Date(r.started_at)<=now).map(r=>+new Date(r.started_at)).sort((a,b)=>a-b);
+ const sleeps=all.filter(r=>r.kind==='sleep'&&r.ended_at).map(r=>({s:+new Date(r.started_at),e:+new Date(r.ended_at)})).filter(r=>r.e>r.s&&r.e<=now).sort((a,b)=>a.s-b.s);
+ const intervals=[];for(let i=1;i<milk.length;i++)if(milk[i]>=start&&milk[i]-milk[i-1]>0)intervals.push({s:milk[i-1],e:milk[i],d:milk[i]-milk[i-1]});
+ const excluded=new Set();
+ const sleepLengths=sleeps.filter(r=>r.s>=start&&r.e-r.s<3*3600000).map(r=>r.e-r.s);const wakes=[];for(let i=1;i<sleeps.length;i++)if(sleeps[i].s>=start&&sleeps[i].s-sleeps[i-1].e>0&&sleeps[i].s-sleeps[i-1].e<=12*3600000)wakes.push(sleeps[i].s-sleeps[i-1].e);
+ const avg=a=>a.reduce((x,y)=>x+y,0)/a.length;
+ const nights=new Map();for(const r of sleeps){if(r.s<start||r.e-r.s<3*3600000)continue;const d=new Date(r.s),h=d.getHours()+d.getMinutes()/60;if(h<17&&h>=5)continue;const night=new Date(d);if(h<5)night.setDate(night.getDate()-1);const k=dayKey(night);if(k>=today)continue;const prev=nights.get(k);if(!prev||r.s<prev.s)nights.set(k,{s:r.s,e:r.e,m:h<5?h+24:h});}
+ for(const n of nights.values()){const candidates=intervals.filter(g=>g.s<n.e&&g.e>n.s);if(candidates.length)excluded.add(candidates.reduce((a,b)=>a.d>=b.d?a:b));}
+ // If sleep data are missing, exclude the longest overnight interval per night only.
+ const fallback=new Map();for(const g of intervals){const d=new Date(g.s);const night=new Date(d);if(d.getHours()<5)night.setDate(night.getDate()-1);const k=dayKey(night);night.setHours(17,0,0,0);const end=new Date(night);end.setDate(end.getDate()+1);end.setHours(5,0,0,0);if(!nights.has(k)&&g.s<+end&&g.e>+night&&g.d>=3*3600000){const prev=fallback.get(k);if(!prev||g.d>prev.d)fallback.set(k,g)}}
+ for(const g of fallback.values())excluded.add(g);
+ const gaps=intervals.filter(g=>!excluded.has(g)&&g.d<=12*3600000).map(g=>g.d);
+ const bed=[...nights.values()].map(x=>x.m),nightDur=[...nights.values()].map(x=>x.e-x.s);const clock=h=>{const m=((Math.round(h*60)%1440)+1440)%1440;return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0')};
+ const observed=[];for(let i=1;i<=7;i++){const d=new Date();d.setDate(d.getDate()-i);const k=dayKey(d),[a,b]=bounds(k);const t=total(k);if(all.some(r=>r.kind==='milk'&&+new Date(r.started_at)>=a&&+new Date(r.started_at)<b)||t.s>0)observed.push(t)}
+ const metric=(label,value,n)=>'<div class="card"><small>'+label+'</small><div class="metric">'+value+'</div><small>'+n+'</small></div>';
+ const lastMilk=milk.at(-1),activeSleep=all.find(r=>r.kind==='sleep'&&!r.ended_at),lastWake=sleeps.filter(r=>r.e<=now).sort((a,b)=>b.e-a.e)[0];
+ const estimate=(base,arr)=>{if(!base||arr.length<1)return '数据不足';const t=base+avg(arr);return new Date(t).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})+(t<now?'（已超过估计时间）':'')};
+ return {gaps,wakes,sleepLengths,bed,nightDur,observed,avg,clock,estimate,lastMilk,activeSleep,lastWake,excluded:excluded.size};
+}
+
+function dayKey(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
+function bounds(d){const a=new Date(d+'T00:00:00'),b=new Date(a);b.setDate(b.getDate()+1);return [+a,+b]}
+function total(_d){return {m:0,s:0,n:0}}
+let weather=null;
+function weatherGreeting(){if(!weather)return '';const c=weather.weather_code;if([71,73,75,77,85,86].includes(c))return '外面有雪花呀，想和你们一起看看！❄️';if(c>=51&&c<=67||c>=80&&c<=82)return '外面下雨啦，我们在家一起玩吧！☔';if(weather.is_day&&c<=1)return '今天阳光好好，带我出去玩吧！☀️';if(weather.is_day&&c===2)return '天空有小云朵，像不像我呀？☁️';return ''}
+const db=createClient(Deno.env.get('SUPABASE_URL')!,Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
+const check=async(p:any)=>{const r=await p;if(r.error)throw r.error;return r.data};
+Deno.serve(async(req)=>{
+ if(req.headers.get('x-cron-secret')!==Deno.env.get('PUSH_CRON_SECRET')||!Deno.env.get('PUSH_CRON_SECRET'))return new Response('Unauthorized',{status:401});
+ try{
+ webpush.setVapidDetails('mailto:'+Deno.env.get('PUSH_CONTACT_EMAIL'),Deno.env.get('VAPID_PUBLIC_KEY')!,Deno.env.get('VAPID_PRIVATE_KEY')!);
+ const now=Date.now(),parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Berlin',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now)).map(x=>[x.type,x.value]));
+ const day=parts.year+'-'+parts.month+'-'+parts.day,h=+parts.hour,slot=day+'-'+Math.floor(h/4);
+ try{const r=await fetch('https://api.open-meteo.com/v1/forecast?latitude=52.52&longitude=13.405&current=weather_code,is_day&timezone=Europe%2FBerlin',{signal:AbortSignal.timeout(3000)});if(r.ok)weather=(await r.json()).current}catch{}
+ const devices=await check(db.from('push_devices').select('*').limit(100));
+ const cache=new Map();
+ for(const dev of devices){
+ const member=await check(db.from('family_members').select('*').eq('user_id',dev.user_id).maybeSingle());if(!member)continue;
+ const p=dev.prefs||{};if(p.quiet&&(h>=23||h<7))continue;
+ let rows=cache.get(member.family_id);if(!rows){rows=await check(db.from('entries').select('*').eq('family_id',member.family_id).eq('deleted',false).or('started_at.gte.'+new Date(now-9*86400000).toISOString()+',started_at.is.null').limit(2000));cache.set(member.family_id,rows)}
+ const d=routineData(rows),delay=(Number(p.delay)||30)*60000;
+ const events=[];
+ const add=(key,title,body)=>events.push({key,title,body});
+ if(p.message){const m=babyMessageFor(d,now,messageRole(member.display_name));add('msg:'+slot,'☁️ 雲舒☁️ 的悄悄话',m.text)}
+ const due=(base,arr)=>base&&arr.length&&now-base-d.avg(arr)>=delay;
+ if(p.milk&&due(d.lastMilk,d.gaps))add('milk:'+d.lastMilk,'🍼 我要喝奶！！！','已超过预计吃奶时间，仅供参考。');
+ if(p.sleep&&!d.activeSleep&&due(d.lastWake?.e,d.wakes))add('sleep:'+d.lastWake.e,'🌙 我要睡睡！！','已超过预计睡觉时间，仅供参考。');
+ if(p.vitamin&&h>=18&&!rows.some(r=>r.kind==='vitamin'&&new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Berlin',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(r.started_at))===day))add('vitamin:'+day,'💧 补充剂提醒','今天尚未记录维生素D，请先确认实际情况。');
+ for(const r of rows){if(p.calendar&&r.kind==='calendar'&&+new Date(r.started_at)>now&&+new Date(r.started_at)-now<=30*60000)add('calendar:'+r.id+':'+r.started_at,'📅 家庭日程',r.details);if((r.kind==='todo'&&p.todo||r.kind==='shopping'&&p.shopping)&&r.author_id!==dev.user_id&&!r.done&&+new Date(r.created_at)>=Math.max(+new Date(dev.created_at),now-15*60000))add(r.kind+':'+r.id,r.kind==='todo'?'☑️ 新待办':'🛒 新购物事项',r.details)}
+ for(const e of events){const claim=await db.from('push_sent').insert({device_id:dev.id,event_key:e.key});if(claim.error){if(claim.error.code==='23505')continue;throw claim.error}try{const u=new URL(dev.endpoint);if(u.protocol!=='https:'||!(u.hostname==='push.apple.com'||u.hostname.endsWith('.push.apple.com')))throw Error('Unsupported endpoint');await webpush.sendNotification(dev.subscription,JSON.stringify({title:e.title,body:e.body}),{TTL:300,timeout:5000})}catch(err){if(err.statusCode===410||err.statusCode===404)await db.from('push_devices').delete().eq('id',dev.id);else await db.from('push_sent').delete().eq('device_id',dev.id).eq('event_key',e.key)}}
+ }
+ await db.from('push_sent').delete().lt('created_at',new Date(now-30*86400000).toISOString());
+ return Response.json({ok:true});
+ }catch(e){console.error(String(e));return new Response('Push check failed',{status:500})}
+});
