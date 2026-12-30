@@ -18,3 +18,5 @@
 
 ## V1.2.0
 执行 supabase/upgrade_v120.sql 一次。照片私有存储，先用测试照片验证家庭访问隔离。原图可能保留 EXIF/GPS；高清模式重新编码。照片日期默认为上传时间，可编辑。ZIP 归档不删除照片。每月预览最多自动加载60张，其他可点击查看；归档单次限制150MB。
+
+V1.2.3: run supabase/upgrade_v123.sql for calendar end dates. WHO girls simplified monthly reference charts 0–12 months; presets local per account/device.
