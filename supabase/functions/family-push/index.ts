@@ -6,7 +6,7 @@ function specialGreeting(p){const y=+p.year,m=+p.month,d=+p.day;if(m===7&&d===14
 function babyMessageFor(d,now=Date.now(),role=''){
  const parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Berlin',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now));
  const p=Object.fromEntries(parts.map(x=>[x.type,x.value]));
- const slot=Math.floor(Date.UTC(+p.year,+p.month-1,+p.day)/86400000)*6+Math.floor(+p.hour/4);
+ const slot=Math.floor(Date.UTC(+p.year,+p.month-1,+p.day)/86400000)*12+Math.floor(+p.hour/2);
  const special=specialGreeting(p);if(special)return {text:special,kind:'normal'};
  if(d.lastMilk&&now-d.lastMilk>=0&&now-d.lastMilk<20*60000)return {text:'奶奶喝饱啦！好满足呀！💕',kind:'normal'};
  if(d.lastWake&&now-d.lastWake.e>=0&&now-d.lastWake.e<20*60000)return {text:'本宝宝睡醒啦，快来陪我玩！',kind:'normal'};
@@ -60,7 +60,7 @@ Deno.serve(async(req)=>{
  try{
  webpush.setVapidDetails('mailto:'+Deno.env.get('PUSH_CONTACT_EMAIL'),Deno.env.get('VAPID_PUBLIC_KEY')!,Deno.env.get('VAPID_PRIVATE_KEY')!);
  const now=Date.now(),parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Berlin',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now)).map(x=>[x.type,x.value]));
- const day=parts.year+'-'+parts.month+'-'+parts.day,h=+parts.hour,slot=day+'-'+Math.floor(h/4);
+ const day=parts.year+'-'+parts.month+'-'+parts.day,h=+parts.hour,slot=day+'-'+Math.floor(h/2);
  try{const r=await fetch('https://api.open-meteo.com/v1/forecast?latitude=52.52&longitude=13.405&current=weather_code,is_day&timezone=Europe%2FBerlin',{signal:AbortSignal.timeout(3000)});if(r.ok)weather=(await r.json()).current}catch{}
  const devices=await check(db.from('push_devices').select('*').limit(100));
  const cache=new Map();
