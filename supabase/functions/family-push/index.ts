@@ -52,7 +52,7 @@ function dayKey(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,
 function bounds(d){const a=new Date(d+'T00:00:00'),b=new Date(a);b.setDate(b.getDate()+1);return [+a,+b]}
 function total(_d){return {m:0,s:0,n:0}}
 let weather=null;
-function weatherGreeting(){if(!weather)return '';const c=weather.weather_code;if([71,73,75,77,85,86].includes(c))return '外面有雪花呀，想和你们一起看看！❄️';if(c>=51&&c<=67||c>=80&&c<=82)return '外面下雨啦，我们在家一起玩吧！☔';if(weather.is_day&&c<=1)return '今天阳光好好，带我出去玩吧！☀️';if(weather.is_day&&c===2)return '天空有小云朵，像不像我呀？☁️';return ''}
+function weatherGreeting(){if(!weather)return '';const c=weather.weather_code;if([71,73,75,77,85,86].includes(c))return '外面有雪花呀，想和你们一起看看！❄️';if(c>=51&&c<=67||c>=80&&c<=82)return '外面现在下雨啦，我们在家一起玩吧！☔';if(weather.is_day&&c<=1)return '现在阳光好好，带我出去玩吧！☀️';if(weather.is_day&&c===2)return '天空有小云朵，像不像我呀？☁️';return ''}
 const db=createClient(Deno.env.get('SUPABASE_URL')!,Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
 const check=async(p:any)=>{const r=await p;if(r.error)throw r.error;return r.data};
 Deno.serve(async(req)=>{
