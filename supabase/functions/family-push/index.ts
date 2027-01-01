@@ -41,9 +41,9 @@ function routineData(all){
  const metric=(label,value,n)=>'<div class="card"><small>'+label+'</small><div class="metric">'+value+'</div><small>'+n+'</small></div>';
  const lastMilk=milk.at(-1),activeSleep=all.find(r=>r.kind==='sleep'&&!r.ended_at),lastWake=sleeps.filter(r=>r.e<=now).sort((a,b)=>b.e-a.e)[0];
  const estimate=(base,arr)=>{if(!base||arr.length<1)return '数据不足';const t=base+avg(arr);return new Date(t).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})+(t<now?'（已超过估计时间）':'')};
- const feedForecast=contextualInterval(intervals.filter(g=>!excluded.has(g)&&g.d<=12*3600000),lastMilk,now);
+ const feedForecast=adaptiveInterval(all,lastMilk,intervals.filter(g=>!excluded.has(g)&&g.d<=12*3600000),'milk',now);
  const wakeSamples=[];for(let i=1;i<sleeps.length;i++){const d=sleeps[i].s-sleeps[i-1].e;if(sleeps[i].s>=start&&d>0&&d<=12*3600000)wakeSamples.push({s:sleeps[i-1].e,d})}
- const wakeForecast=contextualInterval(wakeSamples,lastWake?.e,now);
+ const wakeForecast=adaptiveInterval(all,lastWake?.e,wakeSamples,'sleep',now);
  const napForecast=contextualInterval(sleeps.filter(r=>r.s>=start&&r.e-r.s<3*3600000).map(r=>({s:r.s,d:r.e-r.s})),activeSleep?+new Date(activeSleep.started_at):0,now);
  return {gaps,wakes,sleepLengths,bed,nightDur,observed,avg,clock,estimate,lastMilk,activeSleep,lastWake,feedForecast,wakeForecast,napForecast,excluded:excluded.size};
 }
@@ -92,4 +92,16 @@ function contextualInterval(samples,base,now=Date.now()){
  const target=hour(base);let sum=0,w=0;
  for(const x of valid){const diff=Math.abs(hour(x.s)-target),dist=Math.min(diff,24-diff);const weight=Math.exp(-Math.max(0,now-x.s)/(4*86400000))*(valid.length>=4?(.25+.75*Math.exp(-dist*dist/18)):1);sum+=weight*x.d;w+=weight}
  return w?[sum/w]:[];
+}
+
+function adaptiveInterval(all,base,samples,kind,now=Date.now()){
+ if(!base||!samples.length)return [];
+ const H=3600000,day=24*H,records=all.filter(r=>!r.deleted&&r.kind==='milk'&&Number(r.amount)>0).map(r=>({t:+new Date(r.started_at),v:Number(r.amount)})).sort((a,b)=>a.t-b.t);
+ const sleep=all.filter(r=>!r.deleted&&r.kind==='sleep'&&r.ended_at).map(r=>({t:+new Date(r.ended_at),v:(+new Date(r.ended_at)-+new Date(r.started_at))/H})).filter(r=>r.v>0).sort((a,b)=>a.t-b.t);
+ const source=kind==='milk'?records:sleep;
+ const feature=t=>{const r=source.find(x=>x.t===t);return r?kind==='milk'?(r.v-150)/100:Math.log1p(r.v):null};
+ const valid=samples.filter(r=>r.s>=now-30*day&&r.d>0&&r.d<=12*H).sort((a,b)=>a.s-b.s);
+ const fit=(a,t,complex)=>{const plain=contextualInterval(a,t,t)[0];if(!plain)return null;const pairs=a.map(r=>({x:feature(r.s),y:r.d/H,w:2**(-Math.max(0,t-r.s)/(8*day))})).filter(r=>r.x!==null);const z=feature(t);if(!complex||pairs.length<8||z===null)return plain;let w=0,x=0,y=0;for(const p of pairs){w+=p.w;x+=p.w*p.x;y+=p.w*p.y}x/=w;y/=w;let xy=0,xx=0;for(const p of pairs){xy+=p.w*(p.x-x)*(p.y-y);xx+=p.w*(p.x-x)**2}const beta=Math.max(-2,Math.min(2,xy/(xx+2)));return Math.max(.25*H,Math.min(12*H,plain+beta*(z-x)*H))};
+ let e0=0,e1=0,n=0;for(let i=8;i<valid.length;i++){const r=valid[i],hist=valid.slice(0,i).filter(p=>p.s+p.d<=r.s);if(hist.length<8)continue;const a=fit(hist,r.s,false),b=fit(hist,r.s,true);if(a&&b){e0+=Math.abs(a-r.d);e1+=Math.abs(b-r.d);n++}}
+ const p=fit(valid,base,n>=10&&e1<.9*e0);return p?[p]:contextualInterval(samples,base,now);
 }
