@@ -41,11 +41,11 @@ function routineData(all){
  const metric=(label,value,n)=>'<div class="card"><small>'+label+'</small><div class="metric">'+value+'</div><small>'+n+'</small></div>';
  const lastMilk=milk.at(-1),activeSleep=all.find(r=>r.kind==='sleep'&&!r.ended_at),lastWake=sleeps.filter(r=>r.e<=now).sort((a,b)=>b.e-a.e)[0];
  const estimate=(base,arr)=>{if(!base||arr.length<1)return '数据不足';const t=base+avg(arr);return new Date(t).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})+(t<now?'（已超过估计时间）':'')};
- const feedForecast=adaptiveInterval(all,lastMilk,intervals.filter(g=>!excluded.has(g)&&g.d<=12*3600000),'milk',now);
+ const foodTimes=intakeEvents(all,now).filter(r=>r.kind==='food'&&r.q>0).map(r=>r.t);const cleanIntervals=intervals.filter(g=>!excluded.has(g)&&g.d<=12*3600000&&!foodTimes.some(t=>t>=g.s-30*60000&&t<g.e));const feedForecast=adaptiveInterval(all,lastMilk,cleanIntervals,'milk',now);const intake=intakeModel(all,feedForecast[0],now);
  const wakeSamples=[];for(let i=1;i<sleeps.length;i++){const d=sleeps[i].s-sleeps[i-1].e;if(sleeps[i].s>=start&&d>0&&d<=12*3600000)wakeSamples.push({s:sleeps[i-1].e,d})}
  const wakeForecast=adaptiveInterval(all,lastWake?.e,wakeSamples,'sleep',now);
  const napForecast=contextualInterval(sleeps.filter(r=>r.s>=start&&r.e-r.s<3*3600000).map(r=>({s:r.s,d:r.e-r.s})),activeSleep?+new Date(activeSleep.started_at):0,now);
- return {gaps,wakes,sleepLengths,bed,nightDur,observed,avg,clock,estimate,lastMilk,activeSleep,lastWake,feedForecast,wakeForecast,napForecast,excluded:excluded.size};
+ return {gaps,wakes,sleepLengths,bed,nightDur,observed,avg,clock,estimate,lastMilk,activeSleep,lastWake,feedForecast,wakeForecast,napForecast,intake,excluded:excluded.size};
 }
 
 function dayKey(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
@@ -73,7 +73,7 @@ Deno.serve(async(req)=>{
  const add=(key,title,body)=>events.push({key,title,body});
  if(p.message){const m=babyMessageFor(d,now,messageRole(member.display_name));add('msg:'+slot,'☁️ 雲舒☁️ 的悄悄话',m.text)}
  const due=(base,arr)=>base&&arr.length&&now-base-d.avg(arr)>=delay;
- if(p.milk&&due(d.lastMilk,d.feedForecast))add('milk:'+d.lastMilk,'🍼 我要喝奶！！！','已超过预计吃奶时间，仅供参考。');
+ if(p.milk&&d.intake.due!==null&&now-d.intake.due>=30*60000)add('milk:'+d.intake.last?.t,'🍼 到预计进食时间啦！','仅供作息参考。');
  if(p.sleep&&!d.activeSleep&&due(d.lastWake?.e,d.wakeForecast))add('sleep:'+d.lastWake.e,'🌙 我要睡睡！！','已超过预计睡觉时间，仅供参考。');
  if(p.vitamin&&h>=18&&!rows.some(r=>r.kind==='vitamin'&&new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Berlin',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(r.started_at))===day))add('vitamin:'+day,'💧 补充剂提醒','今天尚未记录维生素D，请先确认实际情况。');
  for(const r of rows){if(p.calendar&&r.kind==='calendar'&&+new Date(r.started_at)>now&&+new Date(r.started_at)-now<=30*60000)add('calendar:'+r.id+':'+r.started_at,'📅 家庭日程',r.details);if((r.kind==='todo'&&p.todo||r.kind==='shopping'&&p.shopping)&&r.author_id!==dev.user_id&&!r.done&&+new Date(r.created_at)>=Math.max(+new Date(dev.created_at),now-15*60000))add(r.kind+':'+r.id,r.kind==='todo'?'☑️ 新待办':'🛒 新购物事项',r.details)}
@@ -105,3 +105,7 @@ function adaptiveInterval(all,base,samples,kind,now=Date.now()){
  let e0=0,e1=0,n=0;for(let i=8;i<valid.length;i++){const r=valid[i],hist=valid.slice(0,i).filter(p=>p.s+p.d<=r.s);if(hist.length<8)continue;const a=fit(hist,r.s,false),b=fit(hist,r.s,true);if(a&&b){e0+=Math.abs(a-r.d);e1+=Math.abs(b-r.d);n++}}
  const p=fit(valid,base,n>=10&&e1<.9*e0);return p?[p]:contextualInterval(samples,base,now);
 }
+
+function intakeLevel(r){if(r.kind==='milk')return 1;try{const x=JSON.parse(r.details);return ({taste:0,small:.25,medium:.6,meal:1})[x.level]??.25}catch{return .25}}
+function intakeEvents(all,now=Date.now()){return all.filter(r=>!r.deleted&&['milk','food'].includes(r.kind)&&Number.isFinite(+new Date(r.started_at))&&+new Date(r.started_at)<=now&&(r.kind!=='milk'||Number(r.amount)>0)).map(r=>({t:+new Date(r.started_at),kind:r.kind,q:intakeLevel(r)})).sort((a,b)=>a.t-b.t)}
+function intakeModel(all,gap,now=Date.now()){const events=intakeEvents(all,now),groups=[];for(const e of events){let g=groups.at(-1);if(!g||e.t-g.start>30*60000){g={start:e.t,t:e.t,q:0,food:false,milk:false};groups.push(g)}g.t=e.t;g.q=1-(1-g.q)*(1-e.q);g.food||=e.kind==='food';g.milk||=e.kind==='milk'}const factor={taste:0,small:.25,medium:.6,meal:1};const samples=groups.filter(g=>g.t>=now-30*86400000);let count=0;for(let i=1;i<samples.length;i++)if(samples[i-1].food&&!samples[i-1].milk&&samples[i].start-samples[i-1].t>30*60000&&samples[i].start-samples[i-1].t<8*3600000)count++;function at(t){if(!gap)return null;let v=null,prev=null;for(const e of events){if(e.t>t)break;if(v!==null)v+=100*(e.t-prev)/gap;v=e.q===1?0:v===null?null:v*(1-e.q);prev=e.t}return v===null?null:Math.max(0,v+100*(t-prev)/gap)}const last=events.at(-1),v=at(now);const due=last&&gap&&v!==null?now+(100-v)*gap/100:null;return {events,groups,last,at,due,count}}
