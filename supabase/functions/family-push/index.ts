@@ -35,7 +35,7 @@ function routineData(all){
  // If sleep data are missing, exclude the longest overnight interval per night only.
  const fallback=new Map();for(const g of intervals){const d=new Date(g.s);const night=new Date(d);if(d.getHours()<5)night.setDate(night.getDate()-1);const k=dayKey(night);night.setHours(17,0,0,0);const end=new Date(night);end.setDate(end.getDate()+1);end.setHours(5,0,0,0);if(!nights.has(k)&&g.s<+end&&g.e>+night&&g.d>=3*3600000){const prev=fallback.get(k);if(!prev||g.d>prev.d)fallback.set(k,g)}}
  for(const g of fallback.values())excluded.add(g);
- const gaps=intervals.filter(g=>!excluded.has(g)&&g.d<=12*3600000).map(g=>g.d);
+ const gaps=intervals.filter(g=>!excluded.has(g)&&g.d<=12*3600000&&!intakeEvents(all,now).some(e=>e.kind==='food'&&e.q>0&&e.t>=g.s-30*60000&&e.t<g.e)).map(g=>g.d);
  const bed=[...nights.values()].map(x=>x.m),nightDur=[...nights.values()].map(x=>x.e-x.s);const clock=h=>{const m=((Math.round(h*60)%1440)+1440)%1440;return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0')};
  const observed=[];for(let i=1;i<=7;i++){const d=new Date();d.setDate(d.getDate()-i);const k=dayKey(d),[a,b]=bounds(k);const t=total(k);if(all.some(r=>r.kind==='milk'&&+new Date(r.started_at)>=a&&+new Date(r.started_at)<b)||t.s>0)observed.push(t)}
  const metric=(label,value,n)=>'<div class="card"><small>'+label+'</small><div class="metric">'+value+'</div><small>'+n+'</small></div>';
@@ -107,5 +107,24 @@ function adaptiveInterval(all,base,samples,kind,now=Date.now()){
 }
 
 function intakeLevel(r){if(r.kind==='milk')return 1;try{const x=JSON.parse(r.details);return ({taste:0,small:.25,medium:.6,meal:1})[x.level]??.25}catch{return .25}}
-function intakeEvents(all,now=Date.now()){return all.filter(r=>!r.deleted&&['milk','food'].includes(r.kind)&&Number.isFinite(+new Date(r.started_at))&&+new Date(r.started_at)<=now&&(r.kind!=='milk'||Number(r.amount)>0)).map(r=>({t:+new Date(r.started_at),kind:r.kind,q:intakeLevel(r)})).sort((a,b)=>a.t-b.t)}
-function intakeModel(all,gap,now=Date.now()){const events=intakeEvents(all,now),groups=[];for(const e of events){let g=groups.at(-1);if(!g||e.t-g.start>30*60000){g={start:e.t,t:e.t,q:0,food:false,milk:false};groups.push(g)}g.t=e.t;g.q=1-(1-g.q)*(1-e.q);g.food||=e.kind==='food';g.milk||=e.kind==='milk'}const factor={taste:0,small:.25,medium:.6,meal:1};const samples=groups.filter(g=>g.t>=now-30*86400000);let count=0;for(let i=1;i<samples.length;i++)if(samples[i-1].food&&!samples[i-1].milk&&samples[i].start-samples[i-1].t>30*60000&&samples[i].start-samples[i-1].t<8*3600000)count++;function at(t){if(!gap)return null;let v=null,prev=null;for(const e of events){if(e.t>t)break;if(v!==null)v+=100*(e.t-prev)/gap;v=e.q===1?0:v===null?null:v*(1-e.q);prev=e.t}return v===null?null:Math.max(0,v+100*(t-prev)/gap)}const last=events.at(-1),v=at(now);const due=last&&gap&&v!==null?now+(100-v)*gap/100:null;return {events,groups,last,at,due,count}}
+function intakeEvents(all,now=Date.now()){return all.filter(r=>!r.deleted&&['milk','food'].includes(r.kind)&&Number.isFinite(+new Date(r.started_at))&&+new Date(r.started_at)<=now&&(r.kind!=='milk'||Number(r.amount)>0)).map(r=>({id:r.id,t:+new Date(r.started_at),kind:r.kind,q:intakeLevel(r),amount:Number(r.amount)||0})).sort((a,b)=>a.t-b.t)}
+function intakeModel(all,gap,now=Date.now()){
+ const H=3600000,events=intakeEvents(all,now),groups=[];let priorMilk=[];
+ for(const e of events){let g=groups.at(-1);if(!g||e.t-g.start>30*60000){g={start:e.t,t:e.t,food:false,milk:false,events:[],amount:0,ref:0};groups.push(g)}
+ if(!g.ref){const hist=priorMilk.filter(x=>x.t>=e.t-14*24*H).map(x=>x.amount).sort((a,b)=>a-b);g.ref=hist.length>=5?hist[Math.floor(hist.length/2)]:0}
+ g.t=e.t;g.events.push(e);g.food||=e.kind==='food';g.milk||=e.kind==='milk';if(e.kind==='milk'){g.amount+=e.amount;if(!g.food)priorMilk.push(e)}}
+ const initial=[.25,.6,1],learned=initial.slice();const samples=[];
+ // Learn only isolated daytime food-containing meals with a known prior milk baseline and a subsequent meal.
+ for(let i=1;i<groups.length-1;i++){const g=groups[i],p=groups[i-1],next=groups[i+1];if(!gap||!g.food||p.food||!p.milk||g.start<now-30*24*H||!g.ref)continue;const foods=g.events.filter(e=>e.kind==='food'&&e.q>0);if(foods.length!==1)continue;const before=g.start-p.t,after=next.start-g.t;const hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Berlin',hour:'2-digit',hourCycle:'h23'}).format(new Date(g.start)));if(hour<8||hour>=18||before<.5*H||before>6*H||after<.5*H||after>6*H)continue;const idx=initial.indexOf(foods[0].q);if(idx<0)continue;const milk=g.milk?Math.min(1,g.amount/g.ref):0;const target=Math.max(0,Math.min(1.3,(before+after)/gap-1-milk));samples.push({idx,target,before,after,milk})}
+ // Shrunk candidate, selected by chronological error on mixed meals, not by fit alone.
+ function fit(rows){return initial.map((v,i)=>{const a=rows.filter(x=>x.idx===i);return a.length>=8?(8*v+a.reduce((n,x)=>n+x.target,0))/(8+a.length):v})}
+ const ordered=a=>a[0]<=a[1]&&a[1]<=a[2];let err0=0,err1=0,n=0;
+ for(let i=15;i<samples.length;i++){const x=samples[i],p=fit(samples.slice(0,i));if(!ordered(p))continue;const predict=q=>Math.max(0,Math.min(1,(1-Math.max(0,x.before/gap-q-x.milk))))*gap;err0+=Math.abs(predict(initial[x.idx])-x.after);err1+=Math.abs(predict(p[x.idx])-x.after);n++}
+ const candidate=fit(samples);if(samples.length>=25&&n>=10&&err1<.9*err0&&ordered(candidate))for(let i=0;i<3;i++)learned[i]=candidate[i];
+ const contribution=e=>e.q===0?0:learned[initial.indexOf(e.q)]??e.q;
+ const states=[];let v=null,prev=null;
+ for(const g of groups){let foodCredit=0,milkAmount=0;for(const e of g.events){if(v!==null&&gap)v+=100*(e.t-prev)/gap;if(e.kind==='food'){const q=contribution(e);foodCredit+=q;if(v!==null)v=Math.max(0,v-100*q);else if(q>=1)v=0}else{milkAmount+=e.amount;const partial=(g.food||g.ref>0&&milkAmount<.5*g.ref)&&g.ref>0;if(!partial)v=0;else if(v!==null)v=Math.max(0,v-100*e.amount/g.ref)}prev=e.t;states.push({t:e.t,v})}}
+ function at(t){if(!gap)return null;let x=null;for(const p of states){if(p.t>t)break;x=p}return x&&x.v!==null?Math.max(0,x.v+100*(t-x.t)/gap):null}
+ const last=events.at(-1),value=at(now),due=last&&gap&&value!==null?now+(100-value)*gap/100:null;
+ return {events,groups,last,at,due,count:samples.length,learned,validation:n,err0:n?err0/n:null,err1:n?err1/n:null}
+}
